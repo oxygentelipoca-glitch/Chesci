@@ -1,8 +1,14 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import { GraphChart } from 'echarts/charts'
+import { LegendComponent, TooltipComponent } from 'echarts/components'
+import { LabelLayout } from 'echarts/features'
+import { CanvasRenderer } from 'echarts/renderers'
 import { getGraph, getReactions } from '../api/chemistry.js'
 import MainLayout from '../layouts/MainLayout.vue'
+
+echarts.use([GraphChart, LegendComponent, TooltipComponent, LabelLayout, CanvasRenderer])
 
 const chartRef = ref(null)
 const selected = ref(null)
@@ -16,6 +22,75 @@ const showAllNodes = ref(false)
 const showConditions = ref(false)
 const viewSummary = ref('正在加载图谱…')
 const reactions = ref([])
+const recordsPanel = ref(null)
+const recordsOpen = ref(false)
+const pageSize = 20
+const page = ref(1)
+const total = ref(0)
+const recordsLoading = ref(false)
+const loadError = ref(false)
+const linkedIds = computed(() => {
+  if (!selected.value) return null
+  // 包括没有显示连线的反应，例如溶剂或超出图谱节点上限的邻居。
+  if (Array.isArray(selected.value.reaction_ids)) return selected.value.reaction_ids
+  const id = selected.value.id
+  const ids = allLinks.value
+    .filter(link => (link.source === id || link.target === id) && link.reaction_id != null)
+    .map(link => link.reaction_id)
+  return [...new Set(ids)].sort((a, b) => a - b)
+})
+const recordsTitle = computed(() => selected.value ? selected.value.name + ' · 关联反应' : '全部反应记录')
+let requestNumber = 0
+
+async function loadPage(number) {
+  const request = ++requestNumber
+  const ids = linkedIds.value
+  const skip = (number - 1) * pageSize
+  recordsLoading.value = true
+  loadError.value = false
+  reactions.value = []
+  page.value = number
+  total.value = 0
+  try {
+    if (ids?.length === 0) return
+    const params = ids
+      ? { reaction_ids: ids.slice(skip, skip + pageSize), limit: pageSize }
+      : { skip, limit: pageSize }
+    const data = await getReactions(params)
+    if (request !== requestNumber) return
+    reactions.value = data.items
+    total.value = ids ? ids.length : data.total
+  } catch {
+    if (request === requestNumber) loadError.value = true
+  } finally {
+    if (request === requestNumber) recordsLoading.value = false
+  }
+}
+
+watch([selected, recordsOpen], () => {
+  if (recordsOpen.value) {
+    loadPage(1)
+  } else {
+    requestNumber++
+    reactions.value = []
+    total.value = 0
+    loadError.value = false
+    recordsLoading.value = false
+  }
+})
+
+function showRecords() {
+  recordsOpen.value = true
+  recordsPanel.value.open = true
+  recordsPanel.value.scrollIntoView({ block: 'start' })
+}
+
+function formatYield(value) {
+  if (value == null || value === '') return '—'
+  const text = String(value).trim()
+  return /^\d+(?:\.\d+)?$/.test(text) ? text + '%' : text
+}
+
 let chart = null
 let resizeObserver = null
 
@@ -159,9 +234,11 @@ function renderGraph(nodes, links, isFocused, highlights = []) {
   const compact = chartRef.value.clientWidth < 540
   if (chart) chart.dispose()
   chart = echarts.init(chartRef.value)
-  const categoryNames = [...new Set(nodes.map(node => categoryLabels[node.category]).filter(Boolean))]
+  const categories = [...new Set(nodes.map(node => node.category))].filter(key => categoryLabels[key])
+  const categoryNames = categories.map(key => categoryLabels[key])
   const categoryIndex = Object.fromEntries(categoryNames.map((name, index) => [name, index]))
-  const colors = { reactant: '#65A9BA', product: '#16806A', both: '#497FA3', catalyst: '#C18A48' }
+  const sparse = nodes.length <= 7 && !compact
+  const colors = { reactant: '#4e70d4', product: '#16806A', both: '#7650b4', catalyst: '#C18A48', solvent: '#8899AA' }
   const nodeNameById = new Map(nodes.map(node => [node.id, node.name]))
   const graphNodes = nodes.map(node => {
     const categoryName = categoryLabels[node.category] || '反应物'
@@ -170,7 +247,7 @@ function renderGraph(nodes, links, isFocused, highlights = []) {
     return {
       ...node,
       category: categoryIndex[categoryName] ?? 0,
-      symbolSize: Math.min(42, 22 + Math.log2(count + 1) * 3),
+      symbolSize: Math.min(54, (sparse ? 35 : 22) + Math.log2(count + 1) * 3),
       itemStyle: {
         color: colors[node.category] || colors.reactant,
         borderColor: isHighlight ? '#E5A23B' : '#fff',
@@ -179,8 +256,8 @@ function renderGraph(nodes, links, isFocused, highlights = []) {
         shadowColor: isHighlight ? 'rgba(229,162,59,.28)' : 'rgba(20,40,60,.10)',
       },
       label: {
-        show: true, position: 'right', distance: 6,
-        color: '#344054', fontSize: compact ? 10 : (isFocused ? 12 : 11),
+        show: true, position: sparse ? 'bottom' : 'right', distance: sparse ? 9 : 6,
+        color: '#344054', fontSize: sparse ? 14 : (compact ? 11 : 12), fontWeight: sparse ? 600 : 450,
         formatter: params => params.name.length > (compact ? 12 : 16)
           ? `${params.name.slice(0, compact ? 11 : 15)}…`
           : params.name,
@@ -199,7 +276,7 @@ function renderGraph(nodes, links, isFocused, highlights = []) {
   }))
 
   chart.setOption({
-    backgroundColor: '#fff',
+    backgroundColor: 'transparent',
     animationDuration: 450,
     tooltip: {
       trigger: 'item',
@@ -227,14 +304,14 @@ function renderGraph(nodes, links, isFocused, highlights = []) {
       zoom: isFocused ? 1.08 : 1,
       scaleLimit: { min: 0.45, max: 3.2 },
       force: {
-        repulsion: compact ? 180 : (isFocused ? 340 : 260),
+        repulsion: sparse ? 540 : (compact ? 180 : (isFocused ? 340 : 260)),
         gravity: 0.08,
-        edgeLength: compact ? [75, 115] : (isFocused ? [115, 170] : [100, 155]),
+        edgeLength: sparse ? [175, 235] : (compact ? [75, 115] : (isFocused ? [115, 170] : [100, 155])),
         friction: 0.62,
         layoutAnimation: true,
       },
       data: graphNodes, links: graphLinks,
-      categories: categoryNames.map(name => ({ name })),
+      categories: categories.map(key => ({ name: categoryLabels[key], itemStyle: { color: colors[key] } })),
       label: { show: true }, labelLayout: { hideOverlap: true },
       edgeLabel: { show: false },
       edgeSymbol: ['none', 'arrow'], edgeSymbolSize: [0, 7],
@@ -271,12 +348,6 @@ onMounted(async () => {
     updateGraph()
   } catch {
     empty.value = true
-  }
-  try {
-    const result = await getReactions({ limit: 200 })
-    reactions.value = result.items || result.reactions || []
-  } catch {
-    reactions.value = []
   }
 })
 
@@ -332,12 +403,16 @@ onBeforeUnmount(() => {
             <strong>{{ selected.reaction_count || 1 }}</strong>
           </div>
           <button class="kg-focus-btn" @click="searchQuery = selected.name">聚焦此化合物</button>
+          <button v-if="linkedIds?.length" class="kg-focus-btn" @click="showRecords">查看关联反应（{{ linkedIds.length }}）</button>
         </aside>
       </div>
 
-      <details class="reaction-list" v-if="reactions.length">
-        <summary>反应记录 <span>{{ reactions.length }} 条（按需展开）</span></summary>
-        <div class="reaction-table-wrap">
+      <details class="reaction-list" ref="recordsPanel" @toggle="recordsOpen = $event.target.open">
+        <summary>{{ recordsTitle }} <span v-if="recordsOpen && !recordsLoading && !loadError">{{ total }} 条</span></summary>
+        <p v-if="!recordsOpen || recordsLoading" role="status">正在读取反应…</p>
+        <p v-else-if="loadError" role="alert">反应记录加载失败。<button @click="loadPage(page)">重试</button></p>
+        <p v-else-if="!reactions.length">暂无反应记录。</p>
+        <div v-else :key="page" class="reaction-table-wrap">
           <table class="rxn-table">
             <thead>
               <tr><th>ID</th><th>CAS</th><th>反应物</th><th>产物</th><th>收率</th></tr>
@@ -348,10 +423,15 @@ onBeforeUnmount(() => {
                 <td class="rxn-cas">{{ reaction.cas_registry_id || '-' }}</td>
                 <td class="rxn-text">{{ reaction.reactants_text || (reaction.reactants || []).join(', ') || '-' }}</td>
                 <td class="rxn-text">{{ reaction.products_text || (reaction.products || []).join(', ') || '-' }}</td>
-                <td>{{ reaction.yield_ != null ? reaction.yield_ + '%' : (reaction.yield_text || '-') }}</td>
+                <td>{{ formatYield(reaction.yield_ ?? reaction.yield_text) }}</td>
               </tr>
             </tbody>
           </table>
+        </div>
+        <div v-if="total > pageSize" class="pagination">
+          <button :disabled="page === 1" @click="loadPage(page - 1)">上一页</button>
+          <span>第 {{ page }} / {{ Math.ceil(total / pageSize) }} 页</span>
+          <button :disabled="page * pageSize >= total" @click="loadPage(page + 1)">下一页</button>
         </div>
       </details>
     </div>
@@ -360,7 +440,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .kg-root { max-width: 1440px; }
-.kg-toolbar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 7px; }
+.kg-toolbar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 11px; }
 .kg-search { flex: 1 1 300px; min-width: 180px; max-width: 480px; padding: 10px 13px; border: 1px solid var(--border); border-radius: 9px; font-size: 13px; outline: none; }
 .kg-search:focus { border-color: var(--primary-light); box-shadow: 0 0 0 3px rgba(74,144,164,.12); }
 .kg-clear, .kg-mode { border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--primary); padding: 9px 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
@@ -372,7 +452,7 @@ onBeforeUnmount(() => {
 .kg-layout { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 14px; align-items: start; }
 .kg-canvas-wrap:only-child { grid-column:1 / -1 }
 .kg-canvas-wrap { position: relative; min-width: 0; }
-.kg-canvas { width: 100%; height: min(70vh, 720px); min-height: 500px; background: #fff; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.kg-canvas { width: 100%; height: min(62vh, 650px); min-height: 440px; background:#fff radial-gradient(#dfe7f5 .8px,transparent 1px) 0 0/18px 18px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
 .kg-overlay { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.92); color: var(--text-light); text-align: center; font-size: 13px; pointer-events: none; }
 .kg-detail { position: relative; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 18px 16px; box-shadow: 0 5px 20px rgba(24,45,62,.06); }
 .kg-detail-close { position: absolute; top: 8px; right: 10px; border: 0; background: transparent; color: #98A2B3; font-size: 22px; cursor: pointer; }
@@ -387,11 +467,15 @@ onBeforeUnmount(() => {
 .reaction-list { margin-top: 16px; background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 0 16px; }
 .reaction-list summary { padding: 14px 0; color: var(--primary); font-size: 14px; font-weight: 650; cursor: pointer; }
 .reaction-list summary span { margin-left: 6px; color: var(--text-light); font-size: 12px; font-weight: 400; }
+.reaction-list p, .pagination { padding:8px 0 16px; color:var(--text-light); font-size:13px }
+.pagination { display:flex; justify-content:flex-end; align-items:center; gap:12px }
+.reaction-list button { background:white; color:var(--primary); border:1px solid var(--border); border-radius:6px; padding:6px 12px; cursor:pointer }
+.reaction-list button:disabled { opacity:.5; cursor:default }
 .reaction-table-wrap { overflow: auto; max-height: 420px; padding-bottom: 14px; }
 .rxn-table { width: 100%; font-size: 12px; border-collapse: collapse; }
 .rxn-table th { position: sticky; top: 0; text-align: left; padding: 8px 6px; border-bottom: 2px solid var(--border); background: #fff; color: var(--text-light); font-weight: 600; }
 .rxn-table td { padding: 7px 6px; border-bottom: 1px solid var(--border); color: #333; }
-.rxn-table .rxn-cas { font-family: var(--mono); font-size: 11px; color: var(--text-light); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rxn-table .rxn-cas { font-family: var(--mono); font-size: 12px; color: var(--text-light); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rxn-table .rxn-text { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rxn-table tbody tr:hover { background: #f8fafc; }
 @media (max-width: 960px) {

@@ -9,7 +9,7 @@
  * @param {object} [options]
  * @param {number} [options.maxSuggestions=Infinity] - 搜索建议上限
  */
-import { ref, computed } from 'vue'
+import { ref, computed, onScopeDispose } from 'vue'
 import { search, analyze } from '../api/chemistry.js'
 
 export function useReactionSearch({ maxSuggestions = Infinity } = {}) {
@@ -29,17 +29,37 @@ export function useReactionSearch({ maxSuggestions = Infinity } = {}) {
   const error = computed(() => result.value?.error || null)
 
   // ---- 实时搜索建议 ----
-  async function handleSearch() {
-    if (!query.value.trim()) { searchResults.value = []; return }
+  let timer
+  let controller
+
+  function dismissSuggestions() {
+    clearTimeout(timer)
+    controller?.abort()
+    searchResults.value = []
+    searching.value = false
+  }
+
+  onScopeDispose(dismissSuggestions)
+
+  function handleSearch(event) {
+    dismissSuggestions()
+    const text = query.value.trim()
+    if (!text || event?.isComposing || loading.value) return
+    const request = new AbortController()
+    controller = request
     searching.value = true
-    try {
-      const d = await search({ q: query.value.trim(), type: 'all' })
-      const items = d.items || []
-      searchResults.value = Number.isFinite(maxSuggestions)
-        ? items.slice(0, maxSuggestions)
-        : items
-    } catch { searchResults.value = [] }
-    finally { searching.value = false }
+    timer = setTimeout(async () => {
+      try {
+        const data = await search({ q: text, type: 'all' }, request.signal)
+        if (!request.signal.aborted && text === query.value.trim()) {
+          searchResults.value = (data.items || []).slice(0, maxSuggestions)
+        }
+      } catch {
+        // Suggestions are optional. The user can still submit the typed query.
+      } finally {
+        if (!request.signal.aborted) searching.value = false
+      }
+    }, 220)
   }
 
   // ---- 执行分析 ----
@@ -47,10 +67,10 @@ export function useReactionSearch({ maxSuggestions = Infinity } = {}) {
   // options 会合并进请求体（如筛选条件 min_yield / max_steps / max_temperature / top_n）
   async function runAnalysis(target, options = {}) {
     const t = (target || query.value.trim() || '').trim()
-    if (!t) return null
+    if (!t || loading.value) return null
     loading.value = true
     result.value = null
-    searchResults.value = []
+    dismissSuggestions()
     try {
       const d = await analyze({ query: t, ...options })
       result.value = d
@@ -73,7 +93,7 @@ export function useReactionSearch({ maxSuggestions = Infinity } = {}) {
   return {
     query, loading, searching, searchResults, result,
     reactions, scored, compound, upstream, downstream, schemes, error,
-    handleSearch, runAnalysis, scoreFor, clearResult,
+    handleSearch, dismissSuggestions, runAnalysis, scoreFor, clearResult,
   }
 }
 

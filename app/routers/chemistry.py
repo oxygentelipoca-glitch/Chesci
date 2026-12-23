@@ -10,6 +10,7 @@
 - 统计概览：GET /stats
 - 提取日志：GET /extraction-logs, GET /extraction-logs/{log_id}
 - 兼容接口：POST /analyze
+- 多步合成：POST /multistep
 """
 
 from __future__ import annotations
@@ -52,6 +53,8 @@ from app.chemistry.reaction_parser import (
     list_extraction_logs,
 )
 from app.services.chemistry_service import analyze_target
+from app.services.path_service import plan_paths
+from app.chemistry.paths import compound
 from app.chemistry.agent import generate_experiment_plan
 from app.chemistry.paper_import import Citation, extract_paper_preview
 from app.chemistry.scifinder_import import import_reviewed_reactions
@@ -302,6 +305,7 @@ def get_scheme(
 def list_reactions_endpoint(
     skip: int = Query(default=0, ge=0, description="跳过记录数"),
     limit: int = Query(default=20, ge=1, le=100, description="返回记录数"),
+    reaction_ids: Optional[list[int]] = Query(default=None, max_length=100, description="按图谱关联的反应编号过滤"),
     scheme_id: Optional[int] = Query(default=None, description="按 Scheme ID 过滤"),
     cas_registry_id: Optional[str] = Query(default=None, description="按 CAS Registry ID 过滤"),
     q: str = Query(default="", description="搜索反应物/产物文本"),
@@ -312,6 +316,7 @@ def list_reactions_endpoint(
         skip=skip,
         limit=limit,
         scheme_id=scheme_id,
+        reaction_ids=reaction_ids,
         cas_registry_id=cas_registry_id or None,
         q=q or None,
     )
@@ -490,19 +495,10 @@ def get_extraction_log(
 # 7. 兼容接口：POST /analyze
 # ═══════════════════════════════════════════════════════════════════════════
 
-class AnalyzeRequest(BaseModel):
-    """分析请求体。"""
-    query: str = Field(..., min_length=1, max_length=500, description="目标化合物名称或 CAS 号")
-    starting_material: Optional[str] = Field(
-        default=None, max_length=200, description="可选起始原料；按反应物字段进行文本匹配",
-    )
+class LabConstraints(BaseModel):
     min_yield: Optional[float] = Field(
         default=None, ge=0, le=100,
         description="筛选条件：最低收率（%）",
-    )
-    max_steps: Optional[int] = Field(
-        default=None, ge=1, le=20,
-        description="筛选条件：最大步骤数",
     )
     max_temperature: Optional[float] = Field(
         default=None, ge=-100, le=1000,
@@ -532,10 +528,47 @@ class AnalyzeRequest(BaseModel):
         default=None, max_length=200,
         description="筛选条件：溶剂名称关键词（如 Water，大小写不敏感）",
     )
+
+
+class AnalyzeRequest(LabConstraints):
+    """分析请求体。"""
+    exact_product: bool = Field(default=False, description="按完整产物名称、结构或反应登记号匹配")
+    query: str = Field(..., min_length=1, max_length=500, description="目标化合物名称或 CAS 号")
+    starting_material: Optional[str] = Field(
+        default=None, max_length=200, description="可选起始原料；按反应物字段进行文本匹配",
+    )
+    max_steps: Optional[int] = Field(
+        default=None, ge=1, le=20,
+        description="筛选条件：最大步骤数",
+    )
     top_n: Optional[int] = Field(
         default=None, ge=1, le=20,
         description="返回最接近匹配的前几项（默认 5）",
     )
+
+
+class MultiStepRequest(LabConstraints):
+    """Search 2–5 linked records. min_yield applies to the whole path."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    query: str = Field(min_length=1, max_length=500)
+    starting_material: Optional[str] = Field(default=None, max_length=200)
+    max_hops: int = Field(default=3, ge=2, le=5)
+    dataset: Literal["library", "example"] = "library"
+    top_n: int = Field(default=8, ge=1, le=20)
+
+
+@router.post("/multistep")
+def multistep(request: MultiStepRequest, session: Session = Depends(get_chemistry_session)):
+    """按完整物质名逆向查找多段候选，不补全数据库缺失的反应。"""
+    target, start = compound(request.query), compound(request.starting_material)
+    if not target or ((request.starting_material or "").strip() and not start):
+        return api_error("请输入完整的化合物名称。", status_code=422)
+    if start == target:
+        return api_error("起始原料和目标产物不能相同。", status_code=422)
+    filters = request.model_dump(include=set(LabConstraints.model_fields), exclude_none=True)
+    result = plan_paths(session, target=target, start=start, max_hops=request.max_hops,
+                        filters=filters, dataset=request.dataset, top_n=request.top_n)
+    return api_success("多步路线检索完成", result)
 
 
 @router.post("/analyze")
@@ -552,6 +585,8 @@ def analyze(
     满足度与总分排序的 filter_matches 前几项。
     """
     query = request.query.strip()
+    if not query:
+        return api_error("请填写目标化合物", status_code=422)
 
     has_value_filters = any(
         v is not None
@@ -588,16 +623,22 @@ def analyze(
         query,
         filters=filters,
         starting_material=request.starting_material,
+        exact_product=request.exact_product,
     )
 
     # 记录搜索历史（仅登录用户）
     user_id = (current_user or {}).get("uid")
     if isinstance(user_id, int):
+        history_filters = dict(filters or {})
+        if request.exact_product:
+            history_filters["exact_product"] = True
+        if result.get("starting_material"):
+            history_filters["starting_material"] = result["starting_material"]
         with Session(engine) as main_session:
             main_session.add(SearchHistory(
                 user_id=user_id,
                 query=query,
-                filters_json=json.dumps(filters, ensure_ascii=False) if filters else None,
+                filters_json=json.dumps(history_filters, ensure_ascii=False) if history_filters else None,
                 result_count=len(result.get("reactions") or []),
             ))
             main_session.commit()

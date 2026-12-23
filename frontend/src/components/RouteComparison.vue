@@ -9,6 +9,7 @@ const props = defineProps({
   reactions: { type: Array, required: true },
   scoreFor: { type: Function, required: true },
   generating: Boolean,
+  disabled: Boolean,
 })
 defineEmits(['generate'])
 
@@ -78,7 +79,7 @@ const tableRows = computed(() => rows.map(([label, read]) => ({
           <tr>
             <th scope="row">实验方案</th>
             <td v-for="r in columns" :key="r.id">
-              <button type="button" :disabled="generating" @click="$emit('generate', r)">用这条路线生成</button>
+              <button type="button" :disabled="generating || disabled" @click="$emit('generate', r)">用这条路线生成</button>
             </td>
           </tr>
         </tbody>

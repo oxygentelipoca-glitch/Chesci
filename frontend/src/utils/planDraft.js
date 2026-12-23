@@ -20,8 +20,10 @@ export function draftContext(analysis, reaction) {
   const source = [reaction.literature_title, reaction.literature_journal, reaction.literature_year]
     .filter(Boolean).join(' · ')
   return {
-    target: analysis.query,
-    start: analysis.starting_material || '未指定',
+    // A related search can match a reactant or a derivative rather than the target itself.
+    target: reaction.products_text || reaction.products_zh || reaction.product_smiles || '产物未记录',
+    start: reaction.reactants_text || reaction.reactants_zh || reaction.reactant_smiles || '原料未记录',
+    search: [analysis.starting_material, analysis.query].filter(Boolean).join(' → '),
     reactionId: reaction.id,
     registryId: reaction.cas_registry_id || '未记录',
     filters: describeFilters(analysis.filter_matches?.filters),
@@ -36,7 +38,8 @@ export function draftContext(analysis, reaction) {
 export function draftMarkdown(context, body, notice) {
   return [
     `# ${context.target}实验方案草案`, '',
-    `- 起始原料：${context.start}`,
+    `- 检索输入：${context.search}`,
+    `- 记录中的反应物：${context.start}`,
     `- 本地反应编号：${context.reactionId}`,
     `- SciFinder 反应编号：${context.registryId}`,
     `- 实验室筛选条件：${context.filters}`,

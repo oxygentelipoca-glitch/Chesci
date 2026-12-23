@@ -1,8 +1,10 @@
 <script setup>
+import UiIcon from '../components/UiIcon.vue'
 import { ref } from 'vue'
 import { search, getOnlineLiterature } from '../api/chemistry.js'
 
 const query = ref('')
+const searched = ref('')
 const loading = ref(false)
 const results = ref([])
 const total = ref(0)
@@ -17,14 +19,17 @@ const fieldLabel = {
 }
 
 function switchMode(m) {
+  if (loading.value || m === mode.value) return
   mode.value = m
+  searched.value = ''
   results.value = []
   total.value = 0
   errorMsg.value = ''
 }
 
 async function doSearch() {
-  if (!query.value.trim()) return
+  if (loading.value || !query.value.trim()) return
+  searched.value = query.value.trim()
   loading.value = true
   errorMsg.value = ''
   try {
@@ -56,13 +61,13 @@ async function doSearch() {
     <div class="lit-root">
       <header class="page-intro"><h1>文献检索</h1><p>{{ mode === 'local' ? '按 CAS 号、文献标题或反应物与产物检索已收录的记录。' : '通过 OpenAlex 或 Crossref 查找学术论文与 DOI。' }}</p></header>
 
-      <!-- 检索源切换 -->
+      <section class="search-panel">
       <div class="lit-tabs">
-        <button :class="{ active: mode === 'local' }" @click="switchMode('local')">本地反应库</button>
-        <button :class="{ active: mode === 'online' }" @click="switchMode('online')">在线文献</button>
+        <button :disabled="loading" :aria-pressed="mode === 'local'" :class="{ active: mode === 'local' }" @click="switchMode('local')">本地反应库</button>
+        <button :disabled="loading" :aria-pressed="mode === 'online'" :class="{ active: mode === 'online' }" @click="switchMode('online')">在线文献</button>
         <span v-if="mode === 'online'" class="lit-source">
-          <label><input type="radio" v-model="onlineSource" value="openalex" /> OpenAlex</label>
-          <label><input type="radio" v-model="onlineSource" value="crossref" /> Crossref</label>
+          <label><input type="radio" v-model="onlineSource" :disabled="loading" @change="results = []; total = 0; searched = ''; errorMsg = ''" value="openalex" /> OpenAlex</label>
+          <label><input type="radio" v-model="onlineSource" :disabled="loading" @change="results = []; total = 0; searched = ''; errorMsg = ''" value="crossref" /> Crossref</label>
         </span>
       </div>
 
@@ -70,16 +75,22 @@ async function doSearch() {
         <input
           aria-label="文献检索关键词"
           v-model="query"
-          @keyup.enter="doSearch"
+          @keydown.enter="!$event.isComposing && doSearch()"
           :placeholder="mode === 'local' ? '搜索 CAS 号、反应物/产物或文献关键词...' : '输入文献关键词，如 cinnamic acid synthesis'"
         />
-        <button @click="doSearch" :disabled="loading">{{ loading ? '检索中...' : '检索' }}</button>
+        <button class="action primary" @click="doSearch" :disabled="loading || !query.trim()"><UiIcon name="search" />{{ loading ? '检索中...' : '检索' }}</button>
       </div>
 
+      <div v-if="!loading && !searched" class="examples">
+        <span>试试这些关键词</span>
+        <button v-for="word in (mode === 'local' ? ['肉桂酸', '苯甲醛', '丙二酸'] : ['cinnamic acid', 'Knoevenagel condensation'])"
+          :key="word" @click="query = word">{{ word }}</button>
+      </div>
+      </section>
       <p v-if="errorMsg" class="lit-error">{{ errorMsg }}</p>
-      <p v-if="total" class="lit-total">共 {{ total }} 条匹配结果</p>
+      <p v-if="total && !loading" role="status" class="lit-total">“{{ searched }}” 匹配 {{ total }} 条结果</p>
 
-      <div class="lit-results">
+      <div v-if="!loading" class="lit-results">
         <!-- 本地库结果：反应记录 -->
         <template v-if="mode === 'local'">
           <div v-for="r in results" :key="r.id" class="lit-card">
@@ -123,36 +134,36 @@ async function doSearch() {
           </div>
         </template>
 
-        <div v-if="!results.length && !loading && !errorMsg" class="empty">输入关键词开始检索</div>
+        <div v-if="searched && !results.length && !errorMsg" role="status" class="empty">
+          <UiIcon name="book" :size="26" />
+          <p>未找到与“{{ searched }}”匹配的记录</p>
+          <small>{{ mode === 'local' ? '可以缩短关键词，或切换到在线文献。' : '可以试试英文关键词或其他文献来源。' }}</small>
+        </div>
       </div>
     </div>
   </MainLayout>
 </template>
 
 <style scoped>
-.lit-root { max-width: 900px; }
-
-.lit-tabs { display: flex; flex-wrap:wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
-.lit-tabs button {
-  padding: 6px 14px; border: 1.5px solid var(--border); background: #fff;
-  border-radius: var(--radius); font-size: 13px; font-weight: 600; cursor: pointer;
-  color: var(--text-light); transition: all 0.12s;
-}
-.lit-tabs button.active { border-color: var(--primary); color: var(--primary); background: var(--primary-pale); }
-.lit-source { display: flex; gap: 12px; margin-left: 8px; font-size: 12px; color: var(--text-light); }
-.lit-source label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
-
-.lit-search { display: flex; gap: 8px; margin-bottom: 12px; }
-.lit-search input { min-width:0; flex: 1; padding: 10px 16px; border: 1.5px solid var(--border); border-radius: var(--radius); font-size: 14px; outline: none; }
-.lit-search input:focus { border-color: var(--primary-light); }
-.lit-search button { padding: 10px 28px; background: var(--primary); color: #fff; border: none; border-radius: var(--radius); font-weight: 600; cursor: pointer; }
-.lit-search button:disabled { opacity: 0.6; }
-
+.search-panel,.lit-card { box-shadow:var(--shadow) }
+.search-panel { background:white; border-radius:14px; padding:0 24px 21px; margin-bottom:22px; border:1px solid var(--border) }
+.lit-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:0 22px; margin-bottom:20px; border-bottom:1px solid var(--border) }
+.lit-tabs button { padding:16px 2px 14px; border:0; border-bottom:3px solid transparent; margin-bottom:-1px; background:none; font-size:15px; font-weight:600; color:var(--text-light); cursor:pointer }
+.lit-tabs button.active { border-color:var(--primary); color:var(--primary) }
+.lit-source { display:flex; gap:15px; margin-left:auto; font-size:13px; color:var(--text-light); padding:10px 0 }
+.lit-source label { display:flex; align-items:center; gap:5px; cursor:pointer }
+.lit-search { display:flex; gap:10px }
+.lit-search input { flex:1; min-width:0; padding:11px 14px; border:1px solid #cfd9e8; border-radius:8px; font-size:14px }
+.lit-search button { padding-inline:25px }
+.examples { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:18px; color:var(--text-light); font-size:13px }
+.examples button { border:0; padding:5px 11px; border-radius:6px; background:var(--primary-pale); color:var(--primary); cursor:pointer; font-size:13px }
+.examples button:hover { background:#dce6fc }
+@media(max-width:560px){.search-panel { padding:0 14px 14px } .lit-search button {padding-inline:12px} .lit-source {margin-left:0;flex-basis:100%} .examples span {width:100%}}
 .lit-error { font-size: 13px; color: #991b1b; margin-bottom: 12px; }
 .lit-total { font-size: 12px; color: var(--text-light); margin-bottom: 12px; }
 
 .lit-results { display: flex; flex-direction: column; gap: 8px; }
-.lit-card { padding: 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
+.lit-card { overflow-wrap:anywhere; padding: 19px 21px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
 .lc-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px; }
 .lc-header strong { font-size: 14px; line-height: 1.5; flex: 1; }
 .lc-rel { background: #D1FAE5; color: #065F46; padding: 2px 10px; border-radius: 4px; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -168,5 +179,5 @@ async function doSearch() {
 .lc-doi { color: var(--primary); font-family: var(--mono); text-decoration: none; }
 .lc-doi:hover { text-decoration: underline; }
 .lc-src { color: var(--text-light); font-size: 11px; }
-.empty { text-align: center; padding: 48px; color: var(--text-light); }
+.empty { text-align: center; padding: 32px 12px; overflow-wrap:anywhere; color: var(--text-light); }
 </style>

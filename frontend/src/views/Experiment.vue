@@ -1,33 +1,25 @@
 <script setup>
-import { reactive, ref, computed, onBeforeUnmount, onMounted } from 'vue'
+import UiIcon from '../components/UiIcon.vue'
+import { reactive, ref, computed, onMounted, nextTick } from 'vue'
+import { describeFilters } from '../utils/planDraft.js'
+import ReactionSuggestions from '../components/ReactionSuggestions.vue'
 import ConstraintEvidence from '../components/ConstraintEvidence.vue'
-import MarkdownIt from 'markdown-it'
+import AnalysisReport from '../components/AnalysisReport.vue'
 import { getReaction, getSearchHistory, deleteSearchHistory, clearSearchHistory } from '../api/chemistry.js'
 import { useReactionSearch } from '../composables/useReactionSearch.js'
 
-const md = new MarkdownIt({
-  html: false,    // 禁用原始 HTML，防注入
-  linkify: true,
-  breaks: true,   // 单个换行转 <br>
-})
-
 const {
   query, loading, searchResults, result,
-  handleSearch, runAnalysis,
+  handleSearch, dismissSuggestions, runAnalysis,
 } = useReactionSearch({ maxSuggestions: 8 })
 
 const activeTab = ref('answer')
 const selectedReaction = ref(null)
 
-// ---- AI 分析报告（Markdown 渲染）----
-const renderedAnswer = computed(() => {
-  const ans = result.value?.answer
-  if (!ans) return ''
-  return md.render(ans)
-})
-
 // ---- 筛选条件 ----
 const filters = reactive({
+  startingMaterial: '',
+  exactProduct: false,
   minYield: null,     // 最低收率 %
   maxTemp: null,      // 最高温度 °C
   maxSteps: null,     // 最大步骤数
@@ -62,6 +54,8 @@ function toNum(v) {
 
 function filterPayload() {
   const p = {}
+  if (filters.startingMaterial.trim()) p.starting_material = filters.startingMaterial.trim()
+  if (filters.exactProduct) p.exact_product = true
   const y = toNum(filters.minYield)
   const t = toNum(filters.maxTemp)
   const s = toNum(filters.maxSteps)
@@ -80,6 +74,8 @@ function filterPayload() {
 }
 
 function resetFilters() {
+  filters.startingMaterial = ''
+  filters.exactProduct = false
   filters.minYield = null
   filters.maxTemp = null
   filters.maxSteps = null
@@ -91,45 +87,6 @@ function resetFilters() {
   filters.solventName = ''
   filters.topN = 5
 }
-
-// ---- 分析进度条（分阶段模拟推进，响应返回后跳到 100%）----
-const progress = ref(0)
-const progressLabel = ref('')
-let progressTimer = null
-
-const PROGRESS_STAGES = [
-  { until: 30, label: '检索反应数据库' },
-  { until: 60, label: '多维评分与筛选' },
-  { until: 90, label: '生成 AI 分析报告' },
-]
-
-function stageFor(p) {
-  for (const s of PROGRESS_STAGES) {
-    if (p < s.until) return s.label
-  }
-  return PROGRESS_STAGES[PROGRESS_STAGES.length - 1].label
-}
-
-function startProgress() {
-  progress.value = 5
-  progressLabel.value = stageFor(progress.value)
-  clearInterval(progressTimer)
-  progressTimer = setInterval(() => {
-    if (progress.value >= 90) return // 停在 90%，等待后端响应
-    progress.value = Math.min(progress.value + 3, 90)
-    progressLabel.value = stageFor(progress.value)
-  }, 300)
-}
-
-function finishProgress() {
-  clearInterval(progressTimer)
-  progressTimer = null
-  progress.value = 100
-  progressLabel.value = '分析完成'
-  setTimeout(() => { progress.value = 0 }, 600)
-}
-
-onBeforeUnmount(() => clearInterval(progressTimer))
 
 // ---- 搜索历史（当前用户独立）----
 const historyItems = ref([])
@@ -156,9 +113,12 @@ async function clearAllHistory() {
 }
 
 // 恢复历史搜索（含筛选条件）并重新分析
-function applyHistory(item) {
+async function applyHistory(item) {
+  if (loading.value) return
   query.value = item.query || ''
   const f = item.filters || {}
+  filters.startingMaterial = f.starting_material || ''
+  filters.exactProduct = Boolean(f.exact_product)
   filters.minYield = f.min_yield != null ? f.min_yield : null
   filters.maxTemp = f.max_temperature != null ? f.max_temperature : null
   filters.maxSteps = f.max_steps != null ? f.max_steps : null
@@ -169,16 +129,28 @@ function applyHistory(item) {
   filters.solvent = f.solvent || 'any'
   filters.solventName = f.solvent_name || ''
   filters.topN = f.top_n || 5
+  await nextTick()
   startAnalysis()
 }
 
 onMounted(fetchHistory)
 
 // Run analysis
-async function startAnalysis(suggestion) {
-  startProgress()
-  await runAnalysis(suggestion, filterPayload())
-  finishProgress()
+const filterFields = ref(null)
+
+async function startAnalysis() {
+  if (!query.value.trim() || loading.value) return
+  const invalid = filterFields.value.querySelector('input:invalid')
+  if (invalid) {
+    filterFields.value.open = true
+    invalid.reportValidity()
+    return
+  }
+  const data = await runAnalysis(query.value, filterPayload())
+  if (data) {
+    activeTab.value = data.filter_matches ? 'filters' : 'answer'
+    fetchHistory()
+  }
 }
 
 // View reaction detail
@@ -192,43 +164,43 @@ async function viewReaction(id) {
 <template>
   <MainLayout>
     <div class="exp-root">
-      <header class="page-intro"><h1>实验助手</h1><p>按化合物名称或 CAS 号检索反应，依据选定路线生成实验方案草案。</p></header>
+      <header class="page-intro"><h1>实验助手</h1><p>按名称或 CAS 号查询反应，核对实验条件、评分和文献。</p></header>
 
-      <div class="exp-search">
+      <section class="query-panel">
+      <div class="exp-search" @keydown.esc="dismissSuggestions">
         <div class="es-row">
           <input
             aria-label="目标化合物"
             v-model="query"
-            @keyup.enter="startAnalysis()"
+            @keydown.enter="!$event.isComposing && startAnalysis()" maxlength="500"
             @input="handleSearch"
             placeholder="输入化合物名称或 CAS Registry ID，如：cinnamic acid / 31-333-CAS-20579053"
             :disabled="loading"
           />
-          <button @click="startAnalysis()" :disabled="loading">
+          <button class="action primary" @click="startAnalysis()" :disabled="loading || !query.trim()"><UiIcon name="search" />
             {{ loading ? '分析中...' : '开始分析' }}
           </button>
         </div>
-        <div v-if="searchResults.length && !loading" class="es-dropdown">
-          <div v-for="item in searchResults" :key="item.id" class="esd-item" @click="startAnalysis(item.cas_registry_id || item.reactants_text)">
-            <span class="esd-cas">{{ item.cas_registry_id || '—' }}</span>
-            <span v-if="item.reactants_text" class="esd-text">{{ item.reactants_text }} → {{ item.products_text }}</span>
-            <span v-if="item.literature_title" class="esd-lit">{{ item.literature_title?.slice(0, 40) }}</span>
-          </div>
-        </div>
+        <ReactionSuggestions :items="searchResults" @dismiss="dismissSuggestions"
+          @select="query = $event; dismissSuggestions()" />
       </div>
 
       <!-- Filter conditions -->
-      <details class="es-filters" open>
-        <summary>筛选条件（可选，留空则忽略）</summary>
+      <details class="es-filters" ref="filterFields" open>
+        <summary><UiIcon name="filter" /> 实验室条件筛选 <UiIcon name="down" :size="15" /></summary>
         <div class="esf-grid">
+          <label class="esf-item"><span>起始原料</span>
+            <input v-model="filters.startingMaterial" type="text" maxlength="200" placeholder="可选" />
+          </label>
+          <label class="esf-item match-toggle"><input v-model="filters.exactProduct" type="checkbox" />精确匹配产物</label>
           <label class="esf-item">
             <span>最低收率</span>
-            <input v-model="filters.minYield" type="number" min="0" max="100" placeholder="如 80" />
+            <input v-model="filters.minYield" type="number" min="0" max="100" step="any" placeholder="如 80" />
             <em>%</em>
           </label>
           <label class="esf-item">
             <span>最高温度</span>
-            <input v-model="filters.maxTemp" type="number" min="-100" max="1000" placeholder="如 100" />
+            <input v-model="filters.maxTemp" type="number" min="-100" max="1000" step="any" placeholder="如 100" />
             <em>°C</em>
           </label>
           <label class="esf-item">
@@ -237,10 +209,10 @@ async function viewReaction(id) {
           </label>
           <label class="esf-item">
             <span>最长单段时间</span>
-            <input v-model="filters.maxTime" type="number" min="0" placeholder="如 6" />
+            <input v-model="filters.maxTime" type="number" min="0" max="1000" step="any" placeholder="如 6" />
             <em>h</em>
           </label>
-          <label class="esf-item">
+          <label class="esf-item full-field">
             <span>催化剂</span>
             <select v-model="filters.catalyst">
               <option value="any">不限</option>
@@ -249,7 +221,7 @@ async function viewReaction(id) {
             </select>
             <input
               v-model="filters.catalystName"
-              type="text"
+              type="text" maxlength="200"
               placeholder="名称，如 Piperidine"
               :disabled="filters.catalyst === 'without'"
             />
@@ -262,7 +234,7 @@ async function viewReaction(id) {
               <option value="without">无后处理</option>
             </select>
           </label>
-          <label class="esf-item">
+          <label class="esf-item full-field">
             <span>溶剂</span>
             <select v-model="filters.solvent">
               <option value="any">不限</option>
@@ -271,7 +243,7 @@ async function viewReaction(id) {
             </select>
             <input
               v-model="filters.solventName"
-              type="text"
+              type="text" maxlength="200"
               placeholder="名称，如 Water"
               :disabled="filters.solvent === 'without'"
             />
@@ -288,36 +260,33 @@ async function viewReaction(id) {
         <button class="esf-reset" @click="resetFilters">重置筛选</button>
       </details>
 
+      </section>
+
       <!-- Search history -->
       <div v-if="historyItems.length" class="er-history">
         <div class="erh-header">
-          <span>🕘 历史搜索</span>
+          <span><UiIcon name="clock" :size="16" /> 历史搜索</span>
           <button class="erh-clear" @click="clearAllHistory">清空</button>
         </div>
         <div class="erh-list">
           <div v-for="h in historyItems" :key="h.id" class="erh-item">
-            <div class="erh-main" @click="applyHistory(h)">
-              <span class="erh-query">{{ h.query }}</span>
-              <span class="erh-meta">{{ h.result_count }} 条结果 · {{ h.created_at ? h.created_at.slice(0, 16).replace('T', ' ') : '' }}</span>
-            </div>
+            <button type="button" class="erh-main" @click="applyHistory(h)">
+              <span class="erh-query">{{ h.filters?.starting_material ? h.filters.starting_material + ' → ' : '' }}{{ h.query }}{{ h.filters?.exact_product ? ' · 精确产物' : '' }}</span>
+              <span class="erh-meta">{{ h.result_count }} 条结果 · {{ describeFilters(h.filters || {}) }} · {{ h.created_at ? h.created_at.slice(0, 16).replace('T', ' ') : '' }}</span>
+            </button>
             <button class="erh-del" @click="deleteHistory(h.id)" title="删除此条">✕</button>
           </div>
         </div>
       </div>
 
-      <!-- Analysis progress -->
-      <div v-if="loading" class="er-progress">
-        <div class="erp-bar">
-          <div class="erp-fill" :style="{ width: progress + '%' }"></div>
-        </div>
-        <div class="erp-info">
-          <span>{{ progressLabel }}</span>
-          <span>{{ progress }}%</span>
-        </div>
-      </div>
-
-      <!-- Results -->
-      <div v-if="result" class="exp-result">
+      <p v-if="loading" role="status" class="er-progress">正在检索并分析反应记录…</p>
+      <p v-else-if="result?.error" role="alert" class="er-progress">{{ result.error }}</p>
+      <div v-else-if="result" class="exp-result">
+        <p class="result-query">{{ result.starting_material ? result.starting_material + ' → ' : '' }}{{ result.query }}
+          <span> · {{ result.exact_product ? '精确产物' : '相关反应' }}</span>
+          <span v-if="result.filter_matches"> · {{ describeFilters(result.filter_matches.filters) }}</span>
+          <span v-if="result.truncated"> · 仅分析前 30 条，请缩小检索范围</span>
+        </p>
         <!-- Stats bar -->
         <div class="er-stats">
           <div class="ers-item">匹配反应: <strong>{{ result.reactions?.length || 0 }}</strong></div>
@@ -327,20 +296,20 @@ async function viewReaction(id) {
 
         <!-- Tabs -->
         <div class="er-tabs">
-          <button :class="{ active: activeTab === 'answer' }" @click="activeTab = 'answer'">AI 分析报告</button>
+          <button :class="{ active: activeTab === 'answer' }" @click="activeTab = 'answer'">{{ result.report_mode === 'ai' ? 'AI 分析报告' : '分析概览' }}</button>
           <button :class="{ active: activeTab === 'reactions' }" @click="activeTab = 'reactions'">匹配反应 ({{ result.reactions?.length || 0 }})</button>
           <button :class="{ active: activeTab === 'scored' }" @click="activeTab = 'scored'">评分排名 ({{ result.scored?.length || 0 }})</button>
           <button :class="{ active: activeTab === 'schemes' }" @click="activeTab = 'schemes'">相关 Scheme ({{ result.schemes?.length || 0 }})</button>
-          <button v-if="filterMatches" :class="{ active: activeTab === 'filters' }" @click="activeTab = 'filters'">🎯 条件匹配 ({{ filterMatches.items?.length || 0 }})</button>
+          <button v-if="filterMatches" :class="{ active: activeTab === 'filters' }" @click="activeTab = 'filters'">条件匹配 ({{ filterMatches.items?.length || 0 }})</button>
         </div>
 
         <!-- AI Answer -->
         <div v-if="activeTab === 'answer'">
-          <div class="er-answer markdown-body" v-html="renderedAnswer || '暂无 AI 分析报告，请查看下方数据。'"></div>
+          <AnalysisReport class="er-answer" :text="result.answer || '未找到匹配反应，请核对名称或调整检索范围。'" />
 
           <!-- References from reactions.db -->
           <div v-if="result.literature?.sources?.length" class="er-refs">
-            <h4>📚 参考文献（reactions.db 查询结果，共 {{ result.literature.total }} 篇，展示前 {{ result.literature.sources.length }} 篇）</h4>
+            <h4>参考文献（共 {{ result.literature.total }} 篇，展示前 {{ result.literature.sources.length }} 篇）</h4>
             <ol class="er-refs-list">
               <li v-for="(lit, i) in result.literature.sources" :key="i">
                 <div class="er-ref-title">[{{ i + 1 }}] {{ lit.title }}</div>
@@ -375,7 +344,7 @@ async function viewReaction(id) {
               </span>
             </div>
             <div class="erc-lit" v-if="r.literature_title">
-              📄 {{ r.literature_title }} ({{ r.literature_journal }}, {{ r.literature_year }})
+              <UiIcon name="file" :size="15" /> {{ r.literature_title }} ({{ r.literature_journal }}, {{ r.literature_year }})
             </div>
           </div>
         </div>
@@ -413,7 +382,7 @@ async function viewReaction(id) {
         <!-- Filter Matches -->
         <div v-if="activeTab === 'filters' && filterMatches">
           <div class="erf-summary">
-            🎯 满足全部 {{ activeConditionCount }} 项条件的反应 <strong>{{ filterMatches.total_exact }}</strong> 条
+            满足全部 {{ activeConditionCount }} 项条件的反应 <strong>{{ filterMatches.total_exact }}</strong> 条
             <span class="erf-sub">共评估 {{ filterMatches.total_ranked }} 条 · 按条件满足度与综合评分排序，取前 {{ filterMatches.items?.length || 0 }} 项</span>
           </div>
           <div v-if="!filterMatches.items?.length" class="er-empty">没有满足筛选条件的反应，请放宽筛选条件</div>
@@ -482,22 +451,13 @@ async function viewReaction(id) {
 </template>
 
 <style scoped>
-.exp-root { max-width: 960px; }
+.query-panel { background:white; padding:22px 24px; margin-bottom:22px; border-radius:14px; border:1px solid var(--border); box-shadow:var(--shadow) }
+.es-row { display:flex; gap:12px }
+.es-row input { flex:1; min-width:0; border:1px solid #cfd9e8; border-radius:8px; padding:11px 14px; font-size:14px }
+.es-row button { flex:none; padding-inline:22px }
+.erh-main { background:none; border:0; text-align:left; color:inherit }
 
-.exp-search { position: relative; margin-bottom: 24px; }
-.es-row { display: flex; gap: 10px; }
-.es-row input { flex: 1; padding: 12px 16px; border: 1.5px solid var(--border); border-radius: var(--radius); font-size: 14px; outline: none; }
-.es-row input:focus { border-color: var(--primary-light); }
-.es-row button { padding: 12px 28px; background: var(--primary); color: #fff; border: none; border-radius: var(--radius); font-weight: 600; cursor: pointer; white-space: nowrap; }
-.es-row button:disabled { opacity: 0.6; }
-
-.es-dropdown { position: absolute; top: 100%; left: 0; right: 0; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); z-index: 10; max-height: 320px; overflow-y: auto; }
-.esd-item { padding: 10px 14px; cursor: pointer; display: flex; gap: 12px; align-items: center; border-bottom: 1px solid var(--border); font-size: 13px; }
-.esd-item:hover { background: #f0f7ff; }
-.esd-cas { font-family: var(--mono); font-size: 11px; color: var(--primary); white-space: nowrap; }
-.esd-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.esd-lit { font-size: 11px; color: var(--text-light); white-space: nowrap; }
-
+.result-query { font-weight: 650; overflow-wrap: anywhere; margin-bottom: 8px; }
 .exp-result { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; }
 .er-stats { display: flex; gap: 24px; margin-bottom: 16px; }
 .ers-item { font-size: 13px; color: var(--text-light); }
@@ -507,25 +467,9 @@ async function viewReaction(id) {
 .er-tabs button { padding: 8px 16px; border: none; background: none; color: var(--text-light); font-size: 13px; cursor: pointer; border-bottom: 2px solid transparent; }
 .er-tabs button.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
 
-.er-answer { padding: 16px; background: #FFFBEB; border-radius: var(--radius); font-size: 14px; line-height: 1.8; }
+.er-answer { padding: 16px; background: var(--bg); border-radius: var(--radius); font-size: 14px; line-height: 1.8; }
 
 /* Markdown 报告样式 */
-.markdown-body :deep(h1), .markdown-body :deep(h2), .markdown-body :deep(h3), .markdown-body :deep(h4) { margin: 14px 0 8px; color: var(--primary); font-weight: 700; line-height: 1.4; }
-.markdown-body :deep(h3) { font-size: 15px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
-.markdown-body :deep(h4) { font-size: 13px; }
-.markdown-body :deep(p) { margin: 6px 0; }
-.markdown-body :deep(ul), .markdown-body :deep(ol) { padding-left: 22px; margin: 6px 0; }
-.markdown-body :deep(li) { margin: 3px 0; }
-.markdown-body :deep(strong) { font-weight: 700; color: #111827; }
-.markdown-body :deep(table) { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; }
-.markdown-body :deep(th), .markdown-body :deep(td) { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
-.markdown-body :deep(th) { background: #F3F4F6; }
-.markdown-body :deep(code) { font-family: var(--mono); background: #F3F4F6; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
-.markdown-body :deep(pre) { background: #1F2937; color: #F9FAFB; padding: 12px; border-radius: 8px; overflow-x: auto; margin: 8px 0; }
-.markdown-body :deep(pre code) { background: none; color: inherit; padding: 0; }
-.markdown-body :deep(blockquote) { border-left: 3px solid var(--primary-light); padding-left: 12px; color: var(--text-light); margin: 8px 0; }
-
-/* References */
 .er-refs { margin-top: 16px; padding: 16px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); }
 .er-refs h4 { font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 10px; }
 .er-refs-list { padding-left: 0; margin: 0; list-style: none; }
@@ -568,19 +512,25 @@ async function viewReaction(id) {
 .erm-table td { padding: 5px 6px; border-bottom: 1px solid var(--border); color: #333; }
 
 /* Filter conditions */
-.es-filters { margin-bottom: 20px; background: #F9FAFB; border: 1px dashed var(--border); border-radius: var(--radius); padding: 10px 14px; }
-.es-filters summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--primary); user-select: none; }
-.esf-grid { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px; }
-.esf-item { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-light); }
-.esf-item input { width: 72px; padding: 6px 8px; border: 1.5px solid var(--border); border-radius: 6px; font-size: 13px; outline: none; }
-.esf-item input[type="text"] { width: 140px; }
-.esf-item input:focus { border-color: var(--primary-light); }
-.esf-item input:disabled { opacity: 0.5; background: #F3F4F6; cursor: not-allowed; }
-.esf-item select { padding: 6px 8px; border: 1.5px solid var(--border); border-radius: 6px; font-size: 13px; }
-.esf-item em { font-style: normal; font-size: 11px; }
-.esf-reset { margin-top: 10px; padding: 4px 12px; font-size: 12px; color: var(--text-light); background: #fff; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
-.esf-reset:hover { color: var(--primary); border-color: var(--primary-light); }
-
+.es-filters { margin-top:18px; border-top:1px solid var(--border); padding-top:16px }
+.es-filters summary { list-style:none; cursor:pointer; font-size:14px; font-weight:600; color:#354c72 }
+.es-filters summary::-webkit-details-marker { display:none }
+.es-filters[open] summary svg:last-child { transform:rotate(180deg) }
+.esf-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:17px 20px; margin:18px 0; align-items:end }
+.esf-item { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:13px; color:#435574; min-width:0; font-weight:500 }
+.esf-item span { width:100% }
+.esf-item input:not([type=checkbox]),.esf-item select { flex:1 1 0; min-width:0; height:40px; padding:8px 10px; border:1px solid #cfd9e8; border-radius:8px; color:var(--text); background:white; font-size:14px }
+.full-field { grid-column:span 2 }
+.full-field select { flex:0 0 40% }
+.esf-item input:disabled { opacity:.6; background:var(--bg) }
+.esf-item em { font-style:normal; font-size:13px }
+.match-toggle { min-height:40px; cursor:pointer }
+.match-toggle input { width:15px; height:15px }
+.esf-reset { padding:6px 12px; font-size:13px; color:var(--primary); background:var(--primary-pale); border:0; border-radius:6px; cursor:pointer }
+.esf-reset:hover { color:var(--primary); background:#e1eaff }
+@media(max-width:970px){.esf-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }}
+@media(max-width:580px){.query-panel {padding:14px} .es-row button { padding-inline:12px } .esf-grid { gap:12px } .es-row button svg { display:none }}
+@media(max-width:370px){.esf-grid {grid-template-columns:1fr} .full-field { grid-column:auto } .es-row { flex-direction:column }}
 /* Search history */
 .er-history { margin-bottom: 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
 .erh-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; font-weight: 600; color: var(--text); }
@@ -590,16 +540,12 @@ async function viewReaction(id) {
 .erh-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; background: #F9FAFB; }
 .erh-main { flex: 1; min-width: 0; cursor: pointer; display: flex; flex-direction: column; }
 .erh-query { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.erh-meta { font-size: 11px; color: var(--text-light); }
+.erh-meta { overflow-wrap:anywhere; font-size: 11px; color: var(--text-light); }
 .erh-del { background: none; border: none; color: var(--text-light); cursor: pointer; font-size: 12px; padding: 2px 6px; border-radius: 4px; }
 .erh-del:hover { color: #991B1B; background: #FEE2E2; }
 
 /* Analysis progress */
 .er-progress { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 20px; margin-bottom: 20px; }
-.erp-bar { height: 8px; background: #E5E7EB; border-radius: 4px; overflow: hidden; }
-.erp-fill { height: 100%; border-radius: 4px; background: linear-gradient(90deg, #0d9488, #10B981); transition: width 0.3s ease; }
-.erp-info { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12px; color: var(--text-light); }
-
 /* Filter match results */
 .erf-summary { padding: 10px 14px; background: #F0FDFA; border: 1px solid #A7F3D0; border-radius: var(--radius); font-size: 13px; color: #065F46; margin-bottom: 12px; }
 .erf-summary strong { font-size: 16px; }
@@ -618,5 +564,5 @@ async function viewReaction(id) {
 .erf-score { font-size: 16px; font-weight: 700; color: var(--primary); flex-shrink: 0; }
 
 @media (max-width: 768px) { .er-stats { flex-wrap: wrap; gap: 12px; } .er-tabs { flex-wrap: wrap; } }
-.es-row input { min-width:0 }
+
 </style>

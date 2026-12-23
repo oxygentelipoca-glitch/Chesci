@@ -47,6 +47,7 @@ export async function getScheme(id) {
 export async function getReactions(params = {}) {
   const res = await axios.get(`${API_BASE}/api/chemistry/reactions`, {
     params,
+    paramsSerializer: { indexes: null },
     headers: authHeaders(),
   })
   return res.data.data
@@ -125,9 +126,9 @@ export async function getGraph() {
  * GET /api/chemistry/search — 全文搜索
  * @param {object} params - {q, type}
  */
-export async function search(params) {
+export async function search(params, signal) {
   const res = await axios.get(`${API_BASE}/api/chemistry/search`, {
-    params,
+    params, signal,
     headers: authHeaders(),
   })
   return res.data.data
@@ -243,4 +244,12 @@ export async function getOnlineLiterature(params = {}) {
     headers: authHeaders(),
   })
   return res.data.data
+}
+
+/** Connect reviewed records locally; the planner never invokes a model. */
+export async function searchPaths(params) {
+  const response = await axios.post(`${API_BASE}/api/chemistry/multistep`, params, {
+    headers: authHeaders(), timeout: 30000,
+  })
+  return response.data.data
 }

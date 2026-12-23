@@ -1,6 +1,6 @@
 <script setup>
 import PaperLinks from './PaperLinks.vue'
-import { ref } from 'vue'
+import { ref, watch, computed } from 'vue'
 import { draftMarkdown } from '../utils/planDraft.js'
 
 const props = defineProps({
@@ -8,6 +8,10 @@ const props = defineProps({
   context: { type: Object, required: true },
 })
 const body = ref(props.draft.plan || '')
+const emit = defineEmits(['dirty'])
+const exportedBody = ref(body.value)
+const dirty = computed(() => body.value !== exportedBody.value)
+watch(dirty, value => emit('dirty', value))
 const editing = ref(false)
 const notice = props.draft.review_notice || '研究草案，使用前请核对原始文献并由专业人员审核。'
 
@@ -18,6 +22,7 @@ function download() {
   anchor.href = url
   anchor.download = `ChemFinder-反应${props.context.reactionId}-实验草案.md`
   anchor.click()
+  exportedBody.value = body.value
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 </script>
@@ -25,7 +30,8 @@ function download() {
 <template>
   <section class="draft">
     <h3>反应 {{ context.reactionId }} 的实验方案草案</h3>
-    <p>{{ context.start }} → {{ context.target }}</p>
+    <p>检索输入：{{ context.search }}</p>
+    <p>选中反应：{{ context.start }} → {{ context.target }}</p>
     <p>筛选条件：{{ context.filters }}</p>
     <p>记录出处：{{ context.location }}</p>
     <PaperLinks :links="context.links" />
@@ -40,9 +46,9 @@ function download() {
       <div class="actions">
         <button type="button" @click="editing = !editing">{{ editing ? '预览正文' : '编辑正文' }}</button>
         <button type="button" :disabled="!body.trim()" @click="download">导出 Markdown</button>
+        <span v-if="dirty" role="status">有修改尚未导出</span>
       </div>
       <template v-if="editing">
-        <p>修改保留在当前页面，离开或重新分析前请导出。</p>
         <textarea v-model="body" aria-label="实验方案正文" rows="14" />
       </template>
       <pre v-else>{{ body || '正文为空，可继续编辑。' }}</pre>
@@ -56,6 +62,7 @@ p { margin: 6px 0; font-size: 13px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 button { background: white; color: var(--primary); border: 1px solid var(--border); border-radius: 6px; padding: 7px 12px; cursor: pointer; }
 button:disabled { opacity: .5; }
+.actions span { color:var(--warning); align-self:center; font-size:13px }
 textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 10px; }
 pre, textarea { white-space: pre-wrap; font: inherit; line-height: 1.6; }
 </style>

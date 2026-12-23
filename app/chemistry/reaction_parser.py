@@ -60,6 +60,12 @@ def _clamp(val: int, lo: int, hi: int) -> int:
     return max(lo, min(val, hi))
 
 
+def split_name_list(text: Optional[str]) -> list[str]:
+    """校对入库用逗号和空格拼接多种物质，不拆分 2,4- 等数字位次。"""
+    parts = re.split(r"[;；、\n]|\s+\+\s+|(?<!\d)(?:,\s+|，)|(?:,\s+|，)(?!\s*\d)", text or "")
+    return [part.strip() for part in parts if part.strip()]
+
+
 def _split_compound_names(text: Optional[str]) -> list[str]:
     """拆分方程式一侧的化合物名列表。
 
@@ -67,7 +73,7 @@ def _split_compound_names(text: Optional[str]) -> list[str]:
     过滤 '?' 占位符、空白项，以及纯元素 SMILES 碎片（如 CC、[K]、CCC）。
     """
     result: list[str] = []
-    for part in re.split(r"[;；]", text or ""):
+    for part in split_name_list(text):
         part = part.strip()
         if not part or part == "?":
             continue
@@ -87,9 +93,9 @@ def _parse_equation_side(text: Optional[str]) -> tuple[list[str], list[str]]:
 
     方程式格式：`反应物 (条件块) >> 产物`，条件块形如 `([1.1] ... | [1.2] ...)`。
     """
-    if not text or ">>" not in text:
+    if not text or (">>" not in text and "→" not in text):
         return [], []
-    left, right = text.split(">>", 1)
+    left, right = text.split(">>" if ">>" in text else "→", 1)
     # 去掉条件块（从 `([` 开始到行尾）
     left = re.sub(r"\s*\(\[.*$", "", left, flags=re.DOTALL).strip()
     right = re.sub(r"\s*\(\[.*$", "", right, flags=re.DOTALL).strip()
@@ -237,6 +243,7 @@ def list_reactions(
     scheme_id: Optional[int] = None,
     cas_registry_id: Optional[str] = None,
     q: Optional[str] = None,
+    reaction_ids: Optional[list[int]] = None,
 ) -> dict:
     """分页列出 Reaction，支持过滤和搜索。"""
     skip = max(0, skip)
@@ -246,6 +253,9 @@ def list_reactions(
         stmt = select(Reaction)
         count_stmt = select(func.count()).select_from(Reaction)
 
+        if reaction_ids is not None:
+            stmt = stmt.where(Reaction.id.in_(reaction_ids))
+            count_stmt = count_stmt.where(Reaction.id.in_(reaction_ids))
         if scheme_id is not None:
             stmt = stmt.where(Reaction.scheme_id == scheme_id)
             count_stmt = count_stmt.where(Reaction.scheme_id == scheme_id)
@@ -410,13 +420,14 @@ def get_graph_data() -> dict:
         def _node_id(name: str) -> str:
             return f"node_{hash(name) & 0x7FFFFFFF}"
 
-        def _register(name: str, category: str) -> None:
+        def _register(name: str, category: str, reaction_id: int) -> None:
             """注册化合物节点；reactant/product 重叠时归为 both。"""
             info = compound_index.get(name)
             if info is None:
-                info = {"category": category, "count": 0}
+                info = {"category": category, "count": 0, "ids": set()}
                 compound_index[name] = info
             info["count"] += 1
+            info["ids"].add(reaction_id)
             if {info["category"], category} == {"reactant", "product"}:
                 info["category"] = "both"
 
@@ -442,16 +453,16 @@ def get_graph_data() -> dict:
 
             # 注册反应物/产物节点
             for name in reactants:
-                _register(name, "reactant")
+                _register(name, "reactant", eq.reaction_id)
             for name in products:
-                _register(name, "product")
+                _register(name, "product", eq.reaction_id)
 
             # 从 conditions 提取催化剂/溶剂节点与催化边
             for cond in cond_map.get(eq.reaction_id, []):
                 for cat in _split_csv(cond.catalysts):
                     if not cat:
                         continue
-                    _register(cat, "catalyst")
+                    _register(cat, "catalyst", eq.reaction_id)
                     for prod in products:
                         links.append({
                             "source": _node_id(cat),
@@ -462,7 +473,7 @@ def get_graph_data() -> dict:
                         })
                 for sol in _split_csv(cond.solvents):
                     if sol:
-                        _register(sol, "solvent")
+                        _register(sol, "solvent", eq.reaction_id)
 
             # 反应物 → 产物 的主反应边
             for ra in reactants:
@@ -489,6 +500,7 @@ def get_graph_data() -> dict:
                 "symbolSize": min(16 + info["count"] * 2, 55),
                 "color": color_map.get(cat, "#8899AA"),
                 "reaction_count": info["count"],
+                "reaction_ids": sorted(info["ids"]),
             })
 
         # 仅保留两端节点都存在的边
@@ -524,12 +536,13 @@ def search_reactions(query: str, search_type: str = "all") -> dict:
                 item["equation_zh"] = eq.equation_zh
                 item["reactant_smiles"] = eq.reactant_smiles
                 item["product_smiles"] = eq.product_smiles
+            item["product_names"] = split_name_list(item.get("products_text"))
             return item
 
         # 按 CAS 搜索
         if search_type in ("all", "cas"):
             cas_matches = session.exec(
-                select(Reaction).where(Reaction.cas_registry_id.contains(query))
+                select(Reaction).where(Reaction.cas_registry_id.contains(query, autoescape=True))
             ).all()
             for r in cas_matches:
                 if r.id not in seen_ids:
@@ -549,7 +562,7 @@ def search_reactions(query: str, search_type: str = "all") -> dict:
         if search_type in ("all", "literature"):
             lit_matches = session.exec(
                 select(Reaction, Literature).join(Literature, Reaction.id == Literature.reaction_id)
-                .where(or_(Literature.title.contains(query), Literature.authors.contains(query)))
+                .where(or_(Literature.title.contains(query, autoescape=True), Literature.authors.contains(query, autoescape=True)))
             ).all()
             for r, lit in lit_matches:
                 if r.id not in seen_ids:
@@ -571,20 +584,20 @@ def search_reactions(query: str, search_type: str = "all") -> dict:
             eq_matched_ids = session.exec(
                 select(ReactionEquation.reaction_id).where(
                     or_(
-                        ReactionEquation.equation.contains(query),
-                        ReactionEquation.equation_zh.contains(query),
+                        ReactionEquation.equation.contains(query, autoescape=True),
+                        ReactionEquation.equation_zh.contains(query, autoescape=True),
                     )
                 )
             ).all()
             text_matches = session.exec(
                 select(Reaction).where(
                     or_(
-                        Reaction.reactants_text.contains(query),
-                        Reaction.products_text.contains(query),
-                        Reaction.reactants_zh.contains(query),
-                        Reaction.products_zh.contains(query),
-                        Reaction.reactants_en.contains(query),
-                        Reaction.products_en.contains(query),
+                        Reaction.reactants_text.contains(query, autoescape=True),
+                        Reaction.products_text.contains(query, autoescape=True),
+                        Reaction.reactants_zh.contains(query, autoescape=True),
+                        Reaction.products_zh.contains(query, autoescape=True),
+                        Reaction.reactants_en.contains(query, autoescape=True),
+                        Reaction.products_en.contains(query, autoescape=True),
                         Reaction.id.in_(eq_matched_ids),
                     )
                 )

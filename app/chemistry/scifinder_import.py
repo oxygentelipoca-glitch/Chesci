@@ -95,6 +95,7 @@ def import_reviewed_reactions(
         grouped = new_grouped
 
         imported_reactions = 0
+        imported_products: dict[str, None] = {}
         min_page = page_count or 1
         max_page = 1
         for scheme_number, items in sorted(grouped.items()):
@@ -139,6 +140,10 @@ def import_reviewed_reactions(
                     conditions = {}
                 reactants = _as_text(item.get("reactants"))
                 products = _as_text(item.get("products"))
+                names = item.get("products")
+                for name in names if isinstance(names, list) else [products]:
+                    if name and str(name).strip():
+                        imported_products[str(name).strip()] = None
                 reaction = Reaction(
                     scheme_id=scheme.id,
                     cas_registry_id=(_as_text(item.get("reaction_id")) or "")[:100] or None,
@@ -240,4 +245,5 @@ def import_reviewed_reactions(
         "duplicate": False,
         "schemes_imported": len(grouped),
         "reactions_imported": imported_reactions,
+        "products": list(imported_products),
     }

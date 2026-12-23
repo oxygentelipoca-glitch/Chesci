@@ -19,6 +19,7 @@ from sqlmodel import Session, select
 from app.chemistry.models import Reaction, Scheme, Literature, ReactionCondition, ReactionEquation
 from app.chemistry.constraints import evaluate_constraints
 from app.chemistry.scoring import score_reaction
+from app.chemistry.reaction_parser import split_name_list
 from app.database import chemistry_engine
 
 load_dotenv()
@@ -33,7 +34,7 @@ _client: Optional[OpenAI] = None
 
 def _source_details(raw):
     """Keep old records with free-form extraction text readable."""
-    if not raw or not any(key in raw for key in ('"source_refs"', '"paper_evidence"')):
+    if not raw:
         return {"source_refs": []}
     try:
         record = json.loads(raw)
@@ -52,9 +53,9 @@ def _source_details(raw):
 
 def _equation_sides(equation: Optional[str]) -> tuple[str, str]:
     """Return reactant and product sides, excluding the condition block."""
-    if not equation or ">>" not in equation:
+    if not equation or not (">>" in equation or "→" in equation):
         return "", ""
-    left, right = equation.split(">>", 1)
+    left, right = equation.split(">>" if ">>" in equation else "→", 1)
     left = re.sub(r"\s*\(\[.*$", "", left, flags=re.DOTALL).strip()
     right = re.sub(r"\s*\(\[.*$", "", right, flags=re.DOTALL).strip()
     return left, right
@@ -62,6 +63,26 @@ def _equation_sides(equation: Optional[str]) -> tuple[str, str]:
 
 def _contains_value(haystack: Optional[str], needle: str) -> bool:
     return bool(haystack and needle.casefold() in haystack.casefold())
+
+
+def _matches_product(reaction: Reaction, equation: ReactionEquation | None, query: str) -> bool:
+    """Match a complete product, retaining locants such as 2,4- and SMILES case."""
+    if reaction.cas_registry_id == query or reaction.product_smiles == query:
+        return True
+    names = [reaction.products_text, reaction.products_zh, reaction.products_en]
+    if equation:
+        if query in (equation.product_smiles, _equation_sides(equation.equation)[1]):
+            return True
+        names.append(_equation_sides(equation.equation_zh)[1])
+    target = query.casefold()
+    for field in names:
+        if not field:
+            continue
+        if field.strip().casefold() == target:
+            return True
+        if any(part.casefold() == target for part in split_name_list(field)):
+            return True
+    return False
 
 
 def _get_llm() -> OpenAI:
@@ -104,7 +125,8 @@ SYSTEM_PROMPT = """你是一个专业的有机化学合成分析助手。
 - 改进建议
 
 ### 4. 评分与推荐
-- 按综合评分从高到低排序，给出推荐结论
+- 沿用候选顺序及逐项条件核对结果，区分满足、冲突、证据不足。缺少证据时不得认定为满足。
+- 有筛选条件时按已证实满足的条件数优先，同等条件再比较综合评分。引用真实反应编号。
 - 说明各维度的得分依据（收率 / 步骤 / 温度 / 安全）
 
 ### 5. 参考文献
@@ -127,6 +149,7 @@ def analyze_target(
     user_id: Optional[int] = None,
     filters: Optional[dict] = None,
     starting_material: Optional[str] = None,
+    exact_product: bool = False,
 ) -> dict[str, Any]:
     """搜索并分析目标化合物。
 
@@ -153,77 +176,41 @@ def analyze_target(
     starting_material = (starting_material or "").strip()
 
     with Session(chemistry_engine) as session:
-        # 方程式表匹配（equation / equation_zh）
-        eq_matched_ids = session.exec(
-            select(ReactionEquation.reaction_id).where(
-                or_(
-                    ReactionEquation.equation.contains(query),
-                    ReactionEquation.equation_zh.contains(query),
-                )
-            )
-        ).all()
-
-        # 搜索匹配的 Reaction（CAS / 文本 / 中英文名 / 方程式表）
-        reactions = session.exec(
-            select(Reaction).where(
-                or_(
-                    Reaction.cas_registry_id.contains(query),
-                    Reaction.reactants_text.contains(query),
-                    Reaction.products_text.contains(query),
-                    Reaction.reactants_zh.contains(query),
-                    Reaction.products_zh.contains(query),
-                    Reaction.reactants_en.contains(query),
-                    Reaction.products_en.contains(query),
+        # Apply direction and material filters before the 30-record analysis cap.
+        search_fields = [
+            Reaction.cas_registry_id, Reaction.products_text, Reaction.products_zh,
+            Reaction.products_en, ReactionEquation.equation, ReactionEquation.equation_zh,
+        ]
+        if not exact_product:
+            search_fields.extend([Reaction.reactants_text, Reaction.reactants_zh, Reaction.reactants_en])
+        stmt = (select(Reaction, ReactionEquation)
+                .outerjoin(ReactionEquation, ReactionEquation.reaction_id == Reaction.id)
+                .where(or_(
+                    *(column.contains(query, autoescape=True) for column in search_fields),
                     Reaction.reactant_smiles == query,
                     Reaction.product_smiles == query,
-                    Reaction.id.in_(eq_matched_ids),
-                )
-            ).limit(30)
-        ).all()
-
-        if not reactions:
-            # 尝试模糊搜索
-            reactions = session.exec(
-                select(Reaction).where(
-                    Reaction.cas_registry_id.contains(query)
-                ).limit(10)
-            ).all()
-
+                    ReactionEquation.product_smiles == query,
+                )).order_by(Reaction.id, ReactionEquation.id))
+        reactions = []
         equation_by_reaction = {}
-        reaction_ids = [reaction.id for reaction in reactions if reaction.id is not None]
-        if reaction_ids:
-            equation_rows = session.exec(
-                select(ReactionEquation).where(
-                    ReactionEquation.reaction_id.in_(reaction_ids)
-                )
-            ).all()
-            equation_by_reaction = {eq.reaction_id: eq for eq in equation_rows}
-
-        # When the user supplies a starting material, keep only records whose
-        # reactant names or structures contain it. Equation sides are used as
-        # a fallback because imported SciFinder records often have names only
-        # in reaction_equations, not in the Reaction text columns.
-        if starting_material:
-            reactant_fields = (
-                "reactants_text", "reactants_zh", "reactants_en", "reactant_smiles",
-            )
-            filtered_reactions = []
-            for reaction in reactions:
-                field_match = any(
-                    _contains_value(getattr(reaction, field, None), starting_material)
-                    for field in reactant_fields
-                )
-                equation = equation_by_reaction.get(reaction.id)
-                equation_match = False
+        truncated = False
+        for reaction, equation in session.exec(stmt.execution_options(yield_per=100)):
+            if reaction.id in equation_by_reaction:
+                continue
+            if exact_product and not _matches_product(reaction, equation, query):
+                continue
+            if starting_material:
+                fields = [reaction.reactants_text, reaction.reactants_zh, reaction.reactants_en,
+                          reaction.reactant_smiles]
                 if equation:
-                    for equation_text in (equation.equation_zh, equation.equation):
-                        reactant_side, _ = _equation_sides(equation_text)
-                        if _contains_value(reactant_side, starting_material):
-                            equation_match = True
-                            break
-                if field_match or equation_match:
-                    filtered_reactions.append(reaction)
-            reactions = filtered_reactions
+                    fields.extend(_equation_sides(text)[0] for text in (equation.equation_zh, equation.equation))
+                if not any(_contains_value(field, starting_material) for field in fields):
+                    continue
+            if len(reactions) >= 30:
+                truncated = True
+                break
+            reactions.append(reaction)
+            equation_by_reaction[reaction.id] = equation
 
         # 构建结果
         reaction_list = []
@@ -389,29 +376,38 @@ def analyze_target(
             _contains_value(value, query)
             for value in (reactants, r.get("reactant_smiles"))
         )
-        if query and product_matches:
+        if query and (product_matches or exact_product):
             upstream.append({
                 "compound": reactants or "（未知原料）",
                 "reaction": f"{reactants} → {products}" if reactants else f"→ {products}",
                 "reaction_id": r["id"],
             })
-        if query and reactant_matches:
+        if query and reactant_matches and not exact_product:
             downstream.append({
                 "compound": products or "（未知产物）",
                 "reaction": f"{reactants} → {products}" if products else f"{reactants} →",
                 "reaction_id": r["id"],
             })
 
-    # LLM 分析（可选）
+    report_mode = "empty"
     answer = ""
     if reaction_list and not (os.getenv("DEEPSEEK_API_KEY") or "").strip():
-        answer = "未配置模型密钥；已完成本地路线评分，可比较条件并导出记录草案。"
+        report_mode = "offline"
+        answer = "已完成本地路线评分，可比较条件并导出记录草案。"
     elif reaction_list:
+        scores_by_id = {score["reaction_id"]: score for score in scored}
+        candidates = filter_matches["items"] if filter_matches else sorted(
+            reaction_list, key=lambda r: scores_by_id.get(r["id"], {}).get("total", -1), reverse=True
+        )
         try:
-            answer = _generate_llm_response(query, reaction_list, scored, literature_sources)
+            answer = _generate_llm_response(query, candidates[:5], scores_by_id, literature_sources)
+            if not answer or not answer.strip():
+                raise ValueError("模型未返回报告正文")
+            report_mode = "ai"
         except Exception as exc:
-            logger.warning("LLM 分析失败: %s", exc)
-            answer = f"（AI 分析暂时不可用: {exc}）"
+            logger.warning("LLM 分析失败: %s", type(exc).__name__)
+            report_mode = "unavailable"
+            answer = "AI 报告暂时无法生成，可继续查看本地评分和文献依据。"
 
     return {
         "success": True,
@@ -433,13 +429,16 @@ def analyze_target(
         "scored": scored,
         "filter_matches": filter_matches,
         "answer": answer,
+        "report_mode": report_mode,
+        "exact_product": exact_product,
+        "truncated": truncated,
     }
 
 
 def _generate_llm_response(
     query: str,
     reactions: list[dict],
-    scored: list[dict],
+    scores_by_id: dict[int, dict],
     literature: Optional[list[dict]] = None,
 ) -> str:
     """调用 DeepSeek LLM 生成分析报告。"""
@@ -454,13 +453,13 @@ def _generate_llm_response(
                 lit_index[key] = i
 
     # 构建上下文
-    context_parts = [f"## 搜索词: {query}", f"## 匹配反应数: {len(reactions)}"]
+    context_parts = [f"## 搜索词: {query}", f"## 本次报告的候选反应数: {len(reactions)}"]
 
-    for i, r in enumerate(reactions[:5], 1):
+    for i, r in enumerate(reactions, 1):
         lit_title = (r.get("literature_title") or "").strip()
         lit_ref = f"[{lit_index[lit_title]}]" if lit_title in lit_index else "无"
         context_parts.append(
-            f"\n### 反应 {i}: {r.get('cas_registry_id', '未知')}\n"
+            f"\n### 候选 {i} · 反应 #{r['id']} · CAS {r.get('cas_registry_id') or '未记录'}\n"
             f"- 反应方程式: {r.get('equation_zh') or r.get('equation') or '未提供'}\n"
             f"- 反应物 SMILES: {r.get('reactant_smiles') or '未提供'}\n"
             f"- 产物 SMILES: {r.get('product_smiles') or '未提供'}\n"
@@ -484,15 +483,16 @@ def _generate_llm_response(
             if parts:
                 context_parts.append(f"  条件 [{cond.get('step', '?')}]: {'; '.join(parts)}")
 
-    if scored:
-        context_parts.append("\n## 评分排名")
-        for i, s in enumerate(scored[:5], 1):
+        score = scores_by_id.get(r["id"])
+        if score:
             context_parts.append(
-                f"  #{i} {s.get('cas_registry_id', '?')}: "
-                f"总分={s['total']}/100 (收率={s['yield_score']}, "
-                f"步骤={s['step_score']}, 温度={s['temp_score']}, "
-                f"安全={s['safety_score']})"
+                f"  总分={score['total']}/100 (收率={score['yield_score']}, "
+                f"步骤={score['step_score']}, 温度={score['temp_score']}, "
+                f"安全={score['safety_score']})"
             )
+        for check in r.get("checks", []):
+            status = {"met": "满足", "conflict": "冲突", "unknown": "证据不足"}[check["status"]]
+            context_parts.append(f"  实验室要求 {check['requirement']}，记录 {check['record']}，判定 {status}")
 
     if literature:
         context_parts.append("\n## 参考文献列表")
@@ -511,19 +511,16 @@ def _generate_llm_response(
 
     context = "\n".join(context_parts)
 
-    try:
-        response = llm.chat.completions.create(
-            model=os.getenv("LLM_MODEL", "deepseek-chat"),
-            temperature=0.2,
-            max_tokens=4096,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"{context}\n\n请分析上述化合物的合成路线，并在报告中按 [n] 编号引用参考文献。",
-                },
-            ],
-        )
-        return response.choices[0].message.content
-    except Exception:
-        return "（AI 分析生成失败，请查看下方数据库结果）"
+    response = llm.chat.completions.create(
+        model=os.getenv("LLM_MODEL", "deepseek-chat"),
+        temperature=0.2,
+        max_tokens=4096,
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": f"{context}\n\n请分析上述化合物的合成路线，并在报告中按 [n] 编号引用参考文献。",
+            },
+        ],
+    )
+    return response.choices[0].message.content

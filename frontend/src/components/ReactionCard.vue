@@ -1,4 +1,5 @@
 <script setup>
+import UiIcon from './UiIcon.vue'
 /**
  * ReactionCard — 反应记录卡片（共享组件）。
  *
@@ -18,6 +19,7 @@ const props = defineProps({
   selected: { type: Boolean, default: false },
   showGenerateBtn: { type: Boolean, default: false },
   generating: { type: Boolean, default: false },
+  disabled: Boolean,
 })
 
 const emit = defineEmits(['select', 'generate'])
@@ -71,11 +73,11 @@ const scoreBars = computed(() => {
       </div>
 
       <div class="rc-conds">
-        <span v-if="reaction.conditions_summary?.length" class="cond">🔬 {{ reaction.conditions_summary.length }} 组条件</span>
+        <span v-if="reaction.conditions_summary?.length" class="cond"><UiIcon name="flask" :size="14" /> {{ reaction.conditions_summary.length }} 组条件</span>
         <span v-if="reaction.matched_conditions != null" class="cond match" :class="{ exact: reaction.exact }">
           {{ reaction.exact ? '全部筛选满足' : `匹配 ${reaction.matched_conditions} 项` }}
         </span>
-        <span v-if="reaction.literature_title" class="cond">📄 {{ reaction.literature_title.slice(0, 40) }}</span>
+        <span v-if="reaction.literature_title" class="cond"><UiIcon name="file" :size="14" /> {{ reaction.literature_title.slice(0, 40) }}</span>
         <span v-if="reaction.yield_ != null" class="cond yield">收率 {{ String(reaction.yield_).replace(/[%％]$/, '') }}%</span>
         <span v-else-if="reaction.yield" class="cond yield">收率 {{ reaction.yield }}%</span>
       </div>
@@ -102,8 +104,8 @@ const scoreBars = computed(() => {
       </div>
     </div>
 
-    <button v-if="showGenerateBtn" class="gen-btn" @click.stop="emit('generate', reaction)" :disabled="generating">
-      🧬 {{ generating ? '生成中...' : '生成实验方案' }}
+    <button v-if="showGenerateBtn" class="gen-btn" @click.stop="emit('generate', reaction)" :disabled="generating || disabled">
+      <UiIcon name="pen" :size="16" /> {{ generating ? '生成中...' : '生成实验方案' }}
     </button>
   </div>
 </template>
@@ -120,7 +122,7 @@ const scoreBars = computed(() => {
 .rc-card.selected { border-color: var(--primary); box-shadow: var(--shadow-lg); }
 
 .rc-header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.rc-rank { background: var(--primary); color: #fff; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+.rc-rank { background: var(--primary); color: #fff; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 700; }
 .rc-title { display: flex; flex-direction: column; flex: 1; }
 .rc-title strong { font-size: 14px; }
 .rc-type { font-size: 12px; color: var(--text-light); }
@@ -130,15 +132,15 @@ const scoreBars = computed(() => {
 
 .rc-equation {
   font-size: 12px;
-  font-family: var(--mono);
+  font-family: var(--sans);
   color: var(--text-light);
   padding: 8px;
-  background: #FFFBEB;
+  background: var(--bg);
   border-radius: 4px;
   margin-bottom: 8px;
 }
 .rc-conds { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
-.cond { font-size: 11px; padding: 3px 8px; background: #F3F4F6; border-radius: 4px; }
+.cond { font-size: 12px; padding: 3px 8px; background: #F3F4F6; border-radius: 4px; }
 .cond.match { background: #EEF2F6; color: #586779; }
 .cond.match.exact { background: #D1FAE5; color: #065F46; font-weight: 600; }
 .cond.yield { background: #D1FAE5; color: #065F46; font-weight: 600; }
@@ -156,15 +158,15 @@ summary { cursor: pointer; font-size: 13px; }
 .gen-btn {
   width: 100%;
   padding: 10px;
-  border: 1.5px solid #0d9488;
+  border: 1px solid #cedaff;
   border-radius: 10px;
-  background: #f0fdfa;
-  color: #0d9488;
+  background: var(--primary-pale);
+  color: var(--primary);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s;
 }
-.gen-btn:hover { background: #0d9488; color: #fff; }
+.gen-btn:hover { background: var(--primary); color: #fff; }
 .gen-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>
