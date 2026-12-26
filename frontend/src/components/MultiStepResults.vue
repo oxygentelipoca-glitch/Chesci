@@ -1,5 +1,7 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { getLaboratory } from '../api/chemistry.js'
+import { getStoredUser } from '../api/auth.js'
 import ConstraintEvidence from './ConstraintEvidence.vue'
 import PaperLinks from './PaperLinks.vue'
 import UiIcon from './UiIcon.vue'
@@ -11,9 +13,11 @@ const props = defineProps({
   result: { type: Object, required: true },
   outdated: Boolean,
 })
-defineEmits(['direct', 'example', 'library'])
+defineEmits(['direct', 'example', 'library', 'select'])
 const selected = ref(0)
 const path = computed(() => props.result.routes[selected.value])
+const sources = computed(() => path.value?.splice || props.result.splice)
+const screen = computed(() => props.result.screening)
 const example = computed(() => props.result.dataset === 'example')
 const selection = computed(() => props.result.routes.map(item => {
   if (item.yield_status && item.yield_status === item.status && item.status !== 'met') {
@@ -28,12 +32,41 @@ const selection = computed(() => props.result.routes.map(item => {
   return '第 ' + (step + 1) + ' 段' + reason + (item.status === 'conflict' ? '不符' : '待核对')
 }))
 
-function exportPath() {
-  if (!path.value || props.outdated) return
-  const blob = new Blob([pathMarkdown(props.result, path.value)], { type: 'text/markdown;charset=utf-8' })
+const verifying = ref(false)
+const exportError = ref('')
+const staleProfile = ref(false)
+const owner = getStoredUser()?.user_id
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+
+async function exportPath() {
+  const result = props.result
+  const current = path.value
+  if (!current || props.outdated || verifying.value || staleProfile.value) return
+  exportError.value = ''
+  // Another tab can change the inventory while these results remain open.
+  if (result.profile) {
+    verifying.value = true
+    try {
+      const saved = await getLaboratory()
+      if (disposed || props.result !== result || props.outdated || path.value !== current) return
+      if (!saved || !owner || owner !== getStoredUser()?.user_id ||
+          saved.revision !== result.profile.revision || saved.name !== result.profile.name) {
+        staleProfile.value = true
+        exportError.value = '当前账号或实验室档案已更改。请刷新页面并重新匹配，再导出报告。'
+        return
+      }
+    } catch {
+      exportError.value = '未能核对实验室档案，报告尚未导出。请检查网络和登录状态后重试。'
+      return
+    } finally {
+      verifying.value = false
+    }
+  }
+  const blob = new Blob([pathMarkdown(result, current)], { type: 'text/markdown;charset=utf-8' })
   const link = document.createElement('a')
   link.href = URL.createObjectURL(blob)
-  link.download = 'ChemFinder-' + (path.value.contains_example ? '模拟-' : '') + '多步路线-' + path.value.segments.map(s => s.id).join('-') + '.md'
+  link.download = 'ChemFinder-' + (path.value.contains_example ? '模拟-' : '') + (path.value.junction ? '论文拼接-' : '多步路线-') + path.value.segments.map(s => s.id).join('-') + '.md'
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
@@ -43,7 +76,35 @@ function exportPath() {
   <section class="paths" aria-label="多步合成结果">
     <p v-if="outdated" class="notice" role="status">输入已修改。上次检索：{{ result.starting_material || '不限起点' }} → {{ result.query }}，{{ pathFilters(result.filters) }}。请重新查找后再导出。</p>
     <p v-if="result.truncated" class="notice">已达到检索上限，只展示部分结果。</p>
-    <div v-if="!path" class="box empty">
+    <div v-if="screen" class="screen box">
+      <div class="counts" role="status">
+        <span v-if="result.profile">{{ result.profile.name }} · 版本 {{ result.profile.revision }}</span>
+        <b>已核对 {{ screen.examined }} 条组合</b><span>{{ screen.sources }} 个可用来源</span>
+        <span class="badge met">匹配 {{ result.total }}</span>
+        <span class="badge conflict">冲突 {{ screen.conflict }}</span>
+        <span class="badge unknown">证据不足 {{ screen.unknown }}</span>
+      </div>
+      <details v-if="screen.reasons.length" :open="!path">
+        <summary>为什么排除其他组合？</summary>
+        <p v-for="r in screen.reasons" :key="r.requirement + r.status">
+          {{ r.count }} 条 · {{ labels[r.status] }} · {{ r.requirement }}<template v-if="r.example">（记录示例：{{ r.example }}）</template>
+        </p>
+        <small>每条组合仅统计一项主要原因。只核对已填条件，未核实设备性能、实际用量和全部操作要求。</small>
+      </details>
+    </div>
+    <div v-if="!path && screen" class="box empty">
+      <UiIcon name="route" :size="30" />
+      <h3>{{ result.truncated ? '已检查的范围内没有匹配' : '没有符合已填条件的跨论文路线' }}</h3>
+      <p v-if="screen.sources < 2">需要至少两篇不同的可用文献。请导入并校对论文，或试用拼接示例。</p>
+      <p v-else-if="!screen.examined">未找到可衔接的两篇论文，请核对起点、目标名称和总段数上限。</p>
+      <p v-else>没有组合通过全部要求。请核对上方排除原因，缺少记录的路线不会被自动采用。</p>
+    </div>
+    <div v-else-if="!path && result.splice" class="box empty">
+      <UiIcon name="route" :size="30" />
+      <h3>没有找到符合要求的拼接路线</h3>
+      <p>虽然存在同名物质，但从所选起点到目标没有找到 {{ result.max_hops }} 段以内的连续路径。请尝试其他衔接点或增加段数上限。</p>
+    </div>
+    <div v-else-if="!path" class="box empty">
       <UiIcon name="route" :size="30" />
       <h3>未找到 2 至 {{ result.max_hops }} 段的连续路线</h3>
       <p v-if="result.direct_count">有 {{ result.direct_count }} 条直接反应记录，但不能串成多步反应。</p>
@@ -59,11 +120,13 @@ function exportPath() {
         <h2>候选路线 <span>{{ result.routes.length < result.total ? result.routes.length + ' / ' : '' }}{{ result.total }}</span></h2>
         <div class="choices" role="group" aria-label="选择路线">
           <button v-for="(candidate, i) in result.routes" :key="i" class="choice"
-            :aria-pressed="i === selected" @click="selected = i">
+            :aria-pressed="i === selected" @click="selected = i; $emit('select', i)">
             <span class="row">
               <b>路线 {{ i+1 }}</b>
               <span class="badge" :class="candidate.status">{{ labels[candidate.status] }}</span>
             </span>
+            <b v-if="candidate.junction" class="cut-label">衔接点 · {{ candidate.junction.intermediate }}</b>
+            <span v-if="candidate.splice" class="via">{{ candidate.splice.source_a.title }} → {{ candidate.splice.source_b.title }}</span>
             <span class="via">{{ candidate.compounds.join(' → ') }}</span>
             <span class="metric">
               <strong>{{ showYield(candidate.yield_range) }}</strong>
@@ -86,10 +149,24 @@ function exportPath() {
             <span class="hops">{{ path.segments.length }} 段反应</span>
             <span v-if="example" class="sample">模拟数据</span>
           </div>
-          <button class="action export" :disabled="outdated" @click="exportPath"><UiIcon name="export" :size="16" />导出路线报告</button>
+          <button class="action export" :disabled="outdated || verifying || staleProfile" :aria-busy="verifying" @click="exportPath"><UiIcon name="export" :size="16" />{{ verifying ? '核对档案中…' : '导出路线报告' }}</button>
         </header>
+        <p v-if="exportError" class="notice" role="alert">{{ exportError }}</p>
         <p v-if="!example && path.contains_example" class="notice">此路径含内置模拟记录，只供演示，不是实验依据。</p>
-        <div class="map">
+        <div v-if="path.junction" class="joined">
+          <section>
+            <strong>A · 前 {{ path.junction.split_after }} 段</strong>
+            <small>{{ sources.source_a.title }}</small>
+            <b>{{ path.compounds.slice(0, path.junction.split_after).join(' → ') }}</b>
+          </section>
+          <div class="link"><UiIcon name="arrow" :size="17" /><span><small>衔接点</small>{{ path.junction.intermediate }}</span><UiIcon name="arrow" :size="17" /></div>
+          <section>
+            <strong>B · 后 {{ path.segments.length - path.junction.split_after }} 段</strong>
+            <small>{{ sources.source_b.title }}</small>
+            <b>{{ path.compounds.slice(path.junction.split_after + 1).join(' → ') }}</b>
+          </section>
+        </div>
+        <div v-else class="map">
           <ReactionMap :compounds="path.compounds" :segments="path.segments" />
         </div>
         <div class="estimate">
@@ -105,8 +182,8 @@ function exportPath() {
           </div>
           <details v-for="(s, i) in path.segments" :key="s.id" class="segment">
             <summary>
-              <span class="num">{{ i+1 }}</span>
-              <span class="reaction"><b>{{ s.input }} → {{ s.output }}</b><small>反应 #{{ s.id }}<template v-if="s.source_page"> · 第 {{ s.source_page }} 页</template></small></span>
+              <span class="num" :class="{ suffix: s.side === 'B' }">{{ i+1 }}</span>
+              <span class="reaction"><b>{{ s.input }} → {{ s.output }}</b><small><template v-if="s.side">论文 {{ s.side }} · </template>反应 #{{ s.id }}<template v-if="s.source_page"> · 第 {{ s.source_page }} 页</template></small></span>
               <span class="fields"><b>{{ s.yield_ || '收率未知' }}</b><small>{{ conditions(s) }}</small></span>
               <span class="badge" :class="s.status">{{ labels[s.status] }}</span>
               <UiIcon name="down" :size="16" />
@@ -121,13 +198,25 @@ function exportPath() {
             </div>
           </details>
         </div>
-        <p class="footnote"><UiIcon name="info" :size="16" />{{ example ? '本案例的收率与条件均为模拟值，仅用于演示。展开各段可查看记录依据。' : warning }}</p>
+        <p v-if="path.junction" class="footnote"><UiIcon name="info" :size="16" />
+          {{ example ? '本示例全部为模拟数据。' : '' }}<template v-if="screen">只核对已填限制，不代表设备和库存完备。</template>这是跨论文拼接候选，并非原文验证的完整路线。请核对衔接物的结构、立体构型、盐型、纯度与条件兼容性。
+        </p>
+        <p v-else class="footnote"><UiIcon name="info" :size="16" />{{ example ? '本案例的收率与条件均为模拟值，仅用于演示。展开各段可查看记录依据。' : warning }}</p>
       </article>
     </div>
   </section>
 </template>
 
 <style scoped>
+.screen { padding:14px 19px; margin-bottom:16px; color:var(--text-light); font-size:13px }
+.counts { display:flex; flex-wrap:wrap; align-items:center; gap:9px 14px }
+.counts b { color:var(--text); font-size:15px }
+.screen details { margin-top:7px }
+.screen summary { color:var(--primary); width:fit-content }
+.screen summary::before { content:'▸ '; }
+.screen details[open] summary::before { content:'▾ '; }
+.screen p { margin-top:5px }
+.screen small { display:block; margin-top:5px; font-size:12px }
 .paths { overflow-wrap:anywhere }
 .path-grid { display:grid; grid-template-columns:clamp(235px,23vw,282px) minmax(0,1fr); gap:22px; align-items:start }
 .box,.choice { border:1px solid var(--border); border-radius:14px; background:white; box-shadow:var(--shadow) }
@@ -168,6 +257,19 @@ aside h2 span { color:#485b7b; background:#e5ebf5; font-size:13px; padding:2px 8
 .export { min-height:35px; font-size:13px; padding:7px 12px }
 .hops { font-size:13px; padding-left:10px; border-left:1px solid var(--border) }
 .map { margin:0 var(--inset); padding:14px 2% 18px; border-radius:10px; background-color:#f6f9ff; background-image:radial-gradient(#d9e3f6 .85px,transparent 1px); background-size:16px 16px; color:#1c335a }
+.cut-label { color:var(--primary); font-size:13px; font-weight:600 }
+.joined { display:grid; grid-template-columns:minmax(0,1fr) minmax(110px,auto) minmax(0,1fr); align-items:stretch; margin:0 var(--inset); gap:9px }
+.joined section { background:#f2f6ff; padding:13px; border-radius:10px; display:flex; flex-direction:column; gap:3px; color:#294dbd }
+.joined section:last-child,.num.suffix { background:#eaf8f4; color:#08725a }
+.joined small { display:block; font-size:12px; color:var(--text-light) }
+.joined b { color:var(--text); font-size:14px; margin-top:5px; font-weight:600 }
+.link { display:flex; align-items:center; justify-content:center; gap:6px; font-size:14px; font-weight:650; text-align:center; color:var(--primary); max-width:185px }
+.link small { font-weight:500 }
+@media(max-width:1150px) and (min-width:931px), (max-width:650px) {
+  .joined { grid-template-columns:1fr }
+  .link { margin:auto; max-width:100% }
+  .link svg { transform:rotate(90deg) }
+}
 .estimate { margin:0 var(--inset); padding:14px 0; color:var(--text-light); font-size:13px; border-bottom:1px solid var(--border) }
 .estimate strong { color:var(--primary); font-size:21px }
 .calc { margin-left:auto }

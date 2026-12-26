@@ -54,7 +54,7 @@ def create_db_and_tables(max_retries: int = 10, retry_delay: int = 2) -> None:
     由 reactions.db 维护，不在此建表；历史遗留的旧化学表会被清理。
     """
     # 仅创建主数据库模型对应的表（排除化学模型）
-    main_tables = [models.User, models.Conversation, models.Message, models.File, models.SearchHistory]
+    main_tables = [models.User, models.Conversation, models.Message, models.File, models.SearchHistory, models.Laboratory]
 
     # 历史遗留的旧化学表（化学数据已统一由 reactions.db 管理）
     legacy_chemistry_tables = [

@@ -55,7 +55,7 @@ def present(raw, key):
             return present(tagged[1], "workup_value")
     if s in MISSING:
         return None
-    if s in {"none", "无", "不使用"} | ABSENT.get(key, ABSENT["workup"]):
+    if s in {"none", "无", "不使用"} | ABSENT.get("workup" if key == "workup_value" else key, set()):
         return False
     if key == "workup":
         return True if WORKUP.search(s) else None
@@ -106,6 +106,14 @@ def evaluate_constraints(item, filters):
             decision = False if peak is not None and peak > limit else (True if all_known(values) else None)
             add(key, f"{name} ≤ {limit:g} {unit}", records(field), decision)
 
+    minimum = filters.get("min_temperature")
+    if minimum is not None:
+        ranges = [interval(part, r"(?:°\s*C|℃|摄氏度|C)") for c in conditions
+                  for part in re.split(r"[;；→]", str(c.get("temperature") or ""))]
+        too_cold = any(bounds and bounds[0] < minimum for bounds in ranges)
+        add("min_temperature", f"最低温度 ≥ {minimum:g} °C", records("temperature"),
+            False if too_cold else (True if all_known(ranges) else None))
+
     for key, field, label in [("catalyst", "catalysts", "催化剂"), ("solvent", "solvents", "溶剂"),
                               ("workup", "other", "后处理")]:
         raw = [c.get(field) for c in conditions]
@@ -119,11 +127,51 @@ def evaluate_constraints(item, filters):
         if key == "workup":
             continue
         summary[key + "_names"] = "; ".join(v for v, status in zip(raw, states) if status is True)
+        allowed = filters.get("allowed_" + key + "s")
+        if allowed:
+            # An allowlist is not a substring search. Preserve case and commas in
+            # chemical names; the importer joins list items with comma + space.
+            known = []
+            for value in raw:
+                for token in re.split(r"[;；、]|,\s+", str(value or "")):
+                    present_state = present(token, key)
+                    if present_state is None:
+                        known.append(None)
+                    else:
+                        known.append(not present_state or token.strip() in allowed)
+            decision = False if False in known else (True if all_known(known) else None)
+            add("allowed_" + key + "s", label + "限于 " + "、".join(allowed),
+                records(field), decision)
         keyword = (filters.get(key + "_name") or "").strip()
         if keyword:
             found = any(keyword.casefold() in v.casefold() for v, status in zip(raw, states) if status is True)
             add(key + "_name", f"{label}含「{keyword}」", records(field),
                 True if found else (False if all_known(states) else None))
+
+    for field, label in [("equipment", "设备"), ("reagents", "试剂"),
+                         ("solvents", "溶剂"), ("catalysts", "催化剂")]:
+        key = "stock_" + field
+        if key not in filters:
+            continue
+        raw = item.get("requirements", {}).get(field)
+        # Reviewed arrays keep punctuation in names. Fall back to older records.
+        if raw is None or (len(conditions) > 1 and field != "equipment"):
+            values = [c.get(field) for c in conditions]
+        else:
+            values = raw if isinstance(raw, list) else [raw]
+        names = ([str(v or "").strip() for v in values] if isinstance(raw, list) and values is raw
+                 else [t.strip() for v in values for t in re.split(r"[;；、]|,\s+", str(v or ""))])
+        distinct = {c.get("step") or i for i, c in enumerate(conditions, 1)}
+        unknown = not names or (item.get("steps") or 1) > max(1, len(distinct))
+        missing = []
+        for name in names:
+            state = present(name, {"solvents": "solvent", "catalysts": "catalyst"}.get(field, field))
+            if state is None:
+                unknown = True
+            elif state and name not in filters[key]:
+                missing.append(name)
+        record = "缺少：" + "、".join(missing) if missing else "；".join(names)
+        add(key, label + "在可用清单内", record, False if missing else (None if unknown else True))
 
     matched = sum(row["status"] == "met" for row in checks)
     return {**summary, "checks": checks, "matched_conditions": matched, "exact": bool(checks) and matched == len(checks)}

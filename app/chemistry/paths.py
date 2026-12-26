@@ -20,7 +20,7 @@ def compound(value):
     return "" if value.casefold() in PLACEHOLDERS else value
 
 
-def trace(records, target, start, max_hops):
+def trace(records, target, start, max_hops, *, splice_points=None, paper_ids=None):
     """Follow a single material through 2..max_hops records. Other inputs stay explicit."""
     incoming = defaultdict(list)
     for rid, record in records.items():
@@ -43,6 +43,23 @@ def trace(records, target, start, max_hops):
             # The current record must not consume a later product, or already
             # produce it as a co-product. Either case creates a spurious detour.
             row = records[rid]
+            # Search in reverse: start in B, switch once at an allowed name,
+            # then stay in A. Apply this before candidate caps and ranking.
+            if paper_ids is not None:
+                # Reverse search starts in the suffix paper. After the first
+                # change of paper the prefix is fixed for the entire branch.
+                if ids and paper_ids[rid] != paper_ids[ids[0]]:
+                    if paper_ids[ids[0]] != paper_ids[ids[-1]] or names[0] not in splice_points:
+                        continue
+                complete = bool(ids) and paper_ids[rid] != paper_ids[ids[-1]]
+            elif splice_points is not None:
+                complete = row["side"] == "A"
+                next_side = records[ids[0]]["side"] if ids else None
+                if row["side"] == "A":
+                    if not ids or (next_side == "B" and names[0] not in splice_points):
+                        continue
+                elif next_side == "A":
+                    continue
             downstream = names[1:]
             if any(name in row["products"] or name in row["reactants"] for name in downstream):
                 continue
@@ -58,7 +75,7 @@ def trace(records, target, start, max_hops):
                 if not start or precursor == start:
                     if len(steps) == 1:
                         direct.add(rid)
-                    else:
+                    elif splice_points is None or complete:
                         if len(paths) >= MAX_PATHS:
                             return paths, direct, frontier, True
                         paths.append((chain, steps))
@@ -102,6 +119,16 @@ def rank_paths(records, paths, filters, top_n):
             if rid not in checks_by_id:
                 checks_by_id[rid] = evaluate_constraints(record, limits)["checks"]
             segment_checks = checks_by_id[rid]
+            if "stock_inputs" in filters:
+                # The incoming intermediate is produced by the previous record;
+                # only the first input and co-reactants need stock.
+                external = [n for n in record["reactants"] if not index or n != names[index]]
+                missing = [n for n in external if n not in filters["stock_inputs"]]
+                segment_checks = [*segment_checks, {
+                    "key": "stock_inputs", "requirement": "外部原料有库存",
+                    "record": ("缺少：" + "、".join(missing)) if missing else ("、".join(external) or "由上段提供"),
+                    "status": "conflict" if missing else "met",
+                }]
             checks.extend(segment_checks)
             segments.append({
                 **record, "input": names[index], "output": names[index + 1],

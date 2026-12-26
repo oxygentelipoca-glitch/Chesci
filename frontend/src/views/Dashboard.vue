@@ -11,6 +11,8 @@ const logsError = ref(false)
 const statusLabels = { success:'已完成', failed:'失败', partial:'部分完成', pending:'等待处理' }
 const metrics = [['反应记录', 'reactions'], ['反应图式', 'schemes'], ['来源文献', 'literatures']]
 const tools = [
+  { icon:'filter', name:'实验室自动拼接', path:'/route-planning?mode=lab', detail:'按实验室档案筛选两篇论文中可以衔接的片段' },
+  { icon:'layers', name:'试用自动拼接', path:'/route-planning?demo=lab', detail:'4 份模拟来源 · 调整温度查看匹配与排除原因' },
   { icon:'route', name:'多步合成', path:'/route-planning?mode=multi', detail:'按中间产物串联反应，逐段核对条件和出处' },
   { icon:'graph', name:'知识图谱', path:'/knowledge-graph', detail:'沿化合物节点追踪反应关系' },
   { icon:'book', name:'文献检索', path:'/literature', detail:'在本地记录或学术索引中查找来源' },

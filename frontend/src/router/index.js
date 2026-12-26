@@ -7,6 +7,7 @@ const routes = [
   { path: '/route-planning', name: 'RoutePlanning', component: () => import('../views/RoutePlanning.vue') },
   { path: '/knowledge-graph', name: 'KnowledgeGraph', component: () => import('../views/KnowledgeGraph.vue') },
   { path: '/literature', name: 'Literature', component: () => import('../views/Literature.vue') },
+  { path: '/laboratory', name: 'Laboratory', component: () => import('../views/Laboratory.vue') },
   { path: '/experiment', name: 'Experiment', component: () => import('../views/Experiment.vue') },
 ]
 

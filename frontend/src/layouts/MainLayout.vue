@@ -10,7 +10,7 @@ const collapsed = ref(localStorage.getItem('cf.compactNav') === 'yes')
 const navItems = [
   ['/', '工作台', 'home'], ['/route-planning', '路线规划', 'route'],
   ['/knowledge-graph', '知识图谱', 'graph'], ['/literature', '文献检索', 'book'],
-  ['/experiment', '实验助手', 'flask'],
+  ['/experiment', '实验助手', 'flask'], ['/laboratory', '实验室管理', 'layers'],
 ]
 function toggle() {
   collapsed.value = !collapsed.value
@@ -90,5 +90,5 @@ button { cursor:pointer; border:none; background:none }
   .workspace { padding:21px 4% 42px }
 }
 @media(max-width:580px) { nav svg,.account strong { display:none } }
-@media(max-width:360px) { nav a { font-size:12px; padding:0 } }
+@media(max-width:440px) { nav { display:grid; grid-template-columns:repeat(3,1fr) } nav a { font-size:13px; justify-content:center; height:34px } }
 </style>

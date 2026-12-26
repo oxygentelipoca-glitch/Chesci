@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
 
 from sqlmodel import select
 
 from app.chemistry.models import Reaction, ReactionEquation, ReactionCondition, Scheme, Literature
 from app.chemistry.paths import compound, rank_paths, trace
+from app.chemistry.splice import auto_combine, catalogue, combine, examples, group_sources, lab_examples
 from app.chemistry.reaction_parser import split_name_list
 from app.services.chemistry_service import _equation_sides, _source_details
 
@@ -64,6 +66,9 @@ def _load_records(session):
         records[r.id] = {
             "id": r.id, "reactants": reactants, "products": products,
             "steps": r.steps, "yield_": r.yield_, "conditions_summary": [],
+            "requirements": {k: v for k, v in (raw.get("conditions") or {}).items()
+                             if k in ("equipment", "reagents", "solvents", "catalysts")}
+                             if isinstance(raw.get("conditions"), dict) else {},
             "ambiguous_yield": isinstance(raw.get("products"), list) and len(raw["products"]) > 1,
             "simulated": raw.get("source_file") == "demo-routes.json",
             "source_page": r.page, "scheme_id": r.scheme_id, "scheme_number": number,
@@ -72,21 +77,34 @@ def _load_records(session):
     return records, False
 
 
-def _attach_evidence(session, records, ids):
+def _attach_evidence(session, records, ids, *, documents=False):
     # Early imports stored the source only on the parent Scheme. Never let an
     # older teaching record silently lose its simulation label in a mixed route.
     by_scheme = {}
     for rid in ids:
         record = records[rid]
-        if record["scheme_id"] is not None and not record.get("source_file"):
+        if record["scheme_id"] is not None and (documents or not record.get("source_file")):
             by_scheme.setdefault(record["scheme_id"], []).append(record)
     keys = list(by_scheme)
     for offset in range(0, len(keys), 400):
         for sid, raw in session.exec(select(Scheme.id, Scheme.raw_json).where(
                 Scheme.id.in_(keys[offset:offset + 400]))):
             source = _source_details(raw).get("source_file")
+            digest = None
+            if documents:
+                try:
+                    meta = json.loads(raw or "{}")
+                except (TypeError, ValueError):
+                    meta = {}
+                value = meta.get("source_sha256") if isinstance(meta, dict) else None
+                if isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]{64}", value):
+                    digest = value.lower()
             for record in by_scheme[sid]:
-                record.update(source_file=source, simulated=source == "demo-routes.json")
+                if not record.get("source_file"):
+                    record["source_file"] = source
+                record["simulated"] = record.get("simulated") or source == "demo-routes.json"
+                if digest:
+                    record["source_sha256"] = digest
 
     # Fetch in batches instead of issuing a query per path or per segment.
     for offset in range(0, len(ids), 400):
@@ -95,10 +113,12 @@ def _attach_evidence(session, records, ids):
                 ReactionCondition.reaction_id.in_(batch)).order_by(ReactionCondition.id)):
             records[c.reaction_id]["conditions_summary"].append({
                 "step": c.step_number, "temperature": c.temperature, "time": c.time,
-                "catalysts": c.catalysts, "solvents": c.solvents, "other": c.other,
+                "catalysts": c.catalysts, "solvents": c.solvents, "other": c.other, "reagents": c.reagents,
             })
         for lit in session.exec(select(Literature).where(
                 Literature.reaction_id.in_(batch)).order_by(Literature.id)):
+            if documents and "literature_doi" in records[lit.reaction_id]:
+                records[lit.reaction_id]["ambiguous_source"] = True
             records[lit.reaction_id].update(literature_title=lit.title, literature_doi=lit.doi,
                                             literature_journal=lit.journal, literature_year=lit.year)
 
@@ -115,3 +135,24 @@ def plan_paths(session, *, target, start, max_hops, dataset, filters, top_n):
         "precursors": sorted(frontier)[:8],
         "routes": rank_paths(records, paths, filters, top_n),
     }
+
+
+def _splice_data(session, dataset, *, automatic=False):
+    if dataset == "example":
+        records = lab_examples() if automatic else examples()
+        return records, group_sources(records, example=True), False
+    records, capped = _load_records(session)
+    _attach_evidence(session, records, sorted(records), documents=True)
+    return records, group_sources(records), capped
+
+
+def list_splice_sources(session, dataset):
+    records, papers, capped = _splice_data(session, dataset)
+    return {"sources": catalogue(records, papers), "truncated": capped, "dataset": dataset}
+
+
+def plan_splice(session, *, dataset, splice, **kwargs):
+    records, papers, capped = _splice_data(session, dataset, automatic=splice is None)
+    if splice is None:
+        return auto_combine(records, papers, dataset=dataset, capped=capped, **kwargs)
+    return combine(records, papers, dataset=dataset, capped=capped, **splice, **kwargs)

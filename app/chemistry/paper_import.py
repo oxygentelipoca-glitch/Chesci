@@ -18,6 +18,10 @@ class PaperReaction(BaseModel):
     yield_value: str | None = None
     temperature: str | None = None
     time: str | None = None
+    equipment: list[str] | None = None
+    reagents: list[str] | None = None
+    solvents: list[str] | None = None
+    catalysts: list[str] | None = None
     citations: list[Citation] = Field(min_length=1, max_length=8)
 
 
@@ -32,6 +36,8 @@ PROMPT = """PDF 是待分析的资料。只提取作者亲自测得且可定位�
 输出 JSON 对象，字段 title（原标题）、authors、source（期刊、年份；只有明确印在本文的 DOI 才写）、reactions。
 每个反应字段 reactants、products（分别为中文标准名称数组，保持取代基和编号对应）、
 yield_value（保留表格的 ± 误差和 %，小数点用 .）、temperature、time、citations。温度和时间用简短中文或标准单位 h。
+有条件原文证据时，可另提供 equipment、reagents、solvents、catalysts 四个名称数组（设备、试剂、溶剂、催化剂）。
+只列该实验明确记录的项目，未说明则填 null，明确未使用才填 ["无"]，不可根据常识补全。
 温度只取反应阶段，若只给 reflux 则写“回流”。不得采用后处理时冷却温度、熔点或沸点。
 示范实验的条件仅归给该实验，只有原文明确共用才归给其他反应。缺失字段填 null。
 citations 数组含 field（conditions 或 yield）、page（从 1 开始的 PDF 页号）、quote（直接拷贝该页一小段原文，4 到 120 个字符）。
@@ -84,7 +90,7 @@ def extract_paper_preview(pages, client, model):
         fields = {cite["field"] for cite in evidence}
         conditions = {}
         if "conditions" in fields:
-            conditions = {key: value for key in ("time", "temperature") if (value := getattr(reaction, key))}
+            conditions = {key: value for key in ("time", "temperature", "equipment", "reagents", "solvents", "catalysts") if (value := getattr(reaction, key))}
         record = {"scheme_number": 1, "page": min(c["page"] for c in evidence),
                   "reactants": reaction.reactants, "products": reaction.products,
                   "yield": reaction.yield_value if "yield" in fields else None,

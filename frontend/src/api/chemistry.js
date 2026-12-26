@@ -248,8 +248,34 @@ export async function getOnlineLiterature(params = {}) {
 
 /** Connect reviewed records locally; the planner never invokes a model. */
 export async function searchPaths(params) {
+  if (params.profile_revision) {
+    const { dataset, ...request } = params
+    const r = await axios.post(`${API_BASE}/api/chemistry/laboratory/plan`, request, {
+      headers: authHeaders(), timeout: 30000,
+    })
+    return r.data.data
+  }
   const response = await axios.post(`${API_BASE}/api/chemistry/multistep`, params, {
     headers: authHeaders(), timeout: 30000,
   })
   return response.data.data
+}
+
+export async function listSpliceSources(dataset) {
+  const response = await axios.get(`${API_BASE}/api/chemistry/multistep/sources`, {
+    headers: authHeaders(), params: { dataset }, timeout: 30000,
+  })
+  return response.data.data
+}
+
+export async function getLaboratory() {
+  const r = await axios.get(`${API_BASE}/api/chemistry/laboratory`, { headers: authHeaders(), timeout: 10000 })
+  return r.data.data
+}
+export async function saveLaboratory(settings) {
+  const r = await axios.put(`${API_BASE}/api/chemistry/laboratory`, settings, { headers: authHeaders(), timeout: 10000 })
+  return r.data.data
+}
+export const labCategories = {
+  equipment: '设备', inputs: '原料', reagents: '试剂', solvents: '溶剂', catalysts: '催化剂',
 }

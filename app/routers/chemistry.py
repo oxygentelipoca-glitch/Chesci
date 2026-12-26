@@ -35,6 +35,7 @@ from app.core.auth import get_current_user, get_optional_current_user
 from app.core.response import api_error, api_success
 from app.database import engine, get_chemistry_session
 from app.models import SearchHistory
+from app.laboratory import router as lab_router
 from app.chemistry.models import (
     Scheme,
     Reaction,
@@ -53,13 +54,15 @@ from app.chemistry.reaction_parser import (
     list_extraction_logs,
 )
 from app.services.chemistry_service import analyze_target
-from app.services.path_service import plan_paths
+from app.services.path_service import list_splice_sources, plan_paths, plan_splice
+from app.chemistry.splice import SpliceError
 from app.chemistry.paths import compound
 from app.chemistry.agent import generate_experiment_plan
 from app.chemistry.paper_import import Citation, extract_paper_preview
 from app.chemistry.scifinder_import import import_reviewed_reactions
 
 router = APIRouter(prefix="/api/chemistry", tags=["Chemistry"])
+router.include_router(lab_router)
 logger = logging.getLogger(__name__)
 
 SCIFINDER_MAX_PDF_BYTES = 20 * 1024 * 1024
@@ -547,6 +550,20 @@ class AnalyzeRequest(LabConstraints):
     )
 
 
+class SpliceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_a: str = Field(min_length=1, max_length=512)
+    source_b: str = Field(min_length=1, max_length=512)
+    intermediate: Optional[str] = Field(default=None, max_length=500)
+
+
+class LabSpliceOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    min_temperature: Optional[float] = Field(default=None, ge=-100, le=1000)
+    allowed_solvents: Optional[list[str]] = Field(default=None, min_length=1, max_length=50)
+    allowed_catalysts: Optional[list[str]] = Field(default=None, min_length=1, max_length=50)
+
+
 class MultiStepRequest(LabConstraints):
     """Search 2–5 linked records. min_yield applies to the whole path."""
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -555,6 +572,15 @@ class MultiStepRequest(LabConstraints):
     max_hops: int = Field(default=3, ge=2, le=5)
     dataset: Literal["library", "example"] = "library"
     top_n: int = Field(default=8, ge=1, le=20)
+    splice: Optional[SpliceRequest] = None
+    lab: Optional[LabSpliceOptions] = None
+
+
+@router.get("/multistep/sources")
+def splice_sources(dataset: Literal["library", "example"] = "library",
+                   session: Session = Depends(get_chemistry_session)):
+    """仅返回有来源的反应摘要，供选择两篇论文与衔接点。"""
+    return api_success("已读取拼接来源", list_splice_sources(session, dataset))
 
 
 @router.post("/multistep")
@@ -566,8 +592,21 @@ def multistep(request: MultiStepRequest, session: Session = Depends(get_chemistr
     if start == target:
         return api_error("起始原料和目标产物不能相同。", status_code=422)
     filters = request.model_dump(include=set(LabConstraints.model_fields), exclude_none=True)
-    result = plan_paths(session, target=target, start=start, max_hops=request.max_hops,
-                        filters=filters, dataset=request.dataset, top_n=request.top_n)
+    kwargs = dict(target=target, start=start, max_hops=request.max_hops,
+                  filters=filters, dataset=request.dataset, top_n=request.top_n)
+    if request.splice or request.lab is not None:
+        if request.splice and request.lab is not None:
+            return api_error("自动拼接不能同时指定两篇论文。", status_code=422)
+        try:
+            if request.lab is not None:
+                filters.update(request.lab.model_dump(exclude_none=True))
+                result = plan_splice(session, splice=None, **kwargs)
+            else:
+                result = plan_splice(session, splice=request.splice.model_dump(), **kwargs)
+        except SpliceError as exc:
+            return api_error(str(exc), status_code=422)
+    else:
+        result = plan_paths(session, **kwargs)
     return api_success("多步路线检索完成", result)
 
 

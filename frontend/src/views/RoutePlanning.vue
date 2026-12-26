@@ -4,6 +4,8 @@ import { useRoute, onBeforeRouteLeave } from 'vue-router'
 import { useReactionSearch } from '../composables/useReactionSearch.js'
 import UiIcon from '../components/UiIcon.vue'
 import ReactionMap from '../components/ReactionMap.vue'
+import LabSplice from '../components/LabSplice.vue'
+import SplicePicker from '../components/SplicePicker.vue'
 import MultiStepResults from '../components/MultiStepResults.vue'
 import AnalysisReport from '../components/AnalysisReport.vue'
 import ReactionSuggestions from '../components/ReactionSuggestions.vue'
@@ -23,7 +25,14 @@ const {
 } = useReactionSearch({ maxSuggestions: 40 })
 
 const route = useRoute()
-const multi = ref(route.query.mode === 'multi' || route.query.demo === 'multistep')
+const automatic = ref(route.query.demo === 'lab' || route.query.mode === 'lab')
+const labMode = computed(() => splicing.value && automatic.value)
+const splicing = ref(automatic.value || route.query.mode === 'splice' || route.query.demo === 'splice')
+const spliceDataset = ref(['splice','lab'].includes(route.query.demo) ? 'example' : 'library')
+const spliceForm = ref(null)
+const spliceIndex = ref(0)
+const spliceRevision = ref(0)
+const multi = ref(splicing.value || route.query.mode === 'multi' || route.query.demo === 'multistep')
 const dataset = ref('library')
 const maxHops = ref(3)
 const minTotalYield = ref('')
@@ -78,6 +87,12 @@ async function toggleImports() {
   imports.value?.scrollIntoView({ block: 'nearest' })
 }
 
+function openPaperImport() {
+  if (!importPreview.value && !importLoading.value) documentType.value = 'paper'
+  if (!importOpen.value) toggleImports()
+  else imports.value?.scrollIntoView({ block: 'nearest' })
+}
+
 function toggleEditor() {
   editorOpen.value = !editorOpen.value
   if (editorOpen.value) importOpen.value = false
@@ -109,8 +124,25 @@ function setDataset(value) {
   pathError.value = ''
 }
 
-function setMode(value) {
+function resetSplice(source) {
+  spliceDataset.value = source
+  spliceForm.value = null
+  spliceRevision.value++
+  paths.value = null
+  pathError.value = ''
+  importOpen.value = false
+}
+
+function chooseSpliceMode(auto) {
+  if (automatic.value === auto) return
+  automatic.value = auto
+  resetSplice(spliceDataset.value)
+}
+
+function setMode(value, splice = false) {
   dismissSuggestions()
+  if (splicing.value !== splice) resetSplice('library')
+  splicing.value = splice
   multi.value = value
   editorOpen.value = false
 }
@@ -202,7 +234,7 @@ function useDemoCase() {
 }
 
 if (route.query.demo === 'cinnamic-acid') useDemoCase()
-if (route.query.demo === 'multistep') fillExample()
+if (!splicing.value && route.query.demo === 'multistep') fillExample()
 
 function analyzeStructure(smiles) {
   const target = String(smiles || '').trim()
@@ -251,6 +283,8 @@ async function previewSciFinder() {
         temperature_text: joinPreviewValue(reaction.conditions?.temperature),
         time_text: joinPreviewValue(reaction.conditions?.time),
         source_text: joinPreviewValue(reaction.source),
+        resourceFields: Object.fromEntries(['equipment','reagents','solvents','catalysts'].map(
+          key => [key, joinPreviewValue(reaction.conditions?.[key])])),
       })),
     }
   } catch (e) {
@@ -281,13 +315,21 @@ async function confirmImport() {
         source: reaction.source_text.trim() || null,
         conditions: {
           ...(reaction.conditions || {}),
+          ...Object.fromEntries(Object.entries(reaction.resourceFields).map(([k, v]) => [k, splitPreviewValue(v)])),
           temperature: reaction.temperature_text.trim() || '',
           time: reaction.time_text.trim() || '',
         },
       })),
     }
     const imported = await confirmSciFinderImport(payload)
-    if (!imported.duplicate) paths.value = null
+    if (labMode.value && spliceDataset.value === 'library') {
+      // Refresh results on the next search without losing lab settings.
+      paths.value = null
+      pathError.value = ''
+    } else if (splicing.value) {
+      resetSplice('library')
+      importOpen.value = true
+    } else if (!imported.duplicate) paths.value = null
     importedProducts.value = imported.products || []
     chosenProduct.value = importedProducts.value[0] || ''
     importPreview.value = null
@@ -318,9 +360,13 @@ const constraints = computed(() => ({
 }))
 
 const pathRequest = computed(() => {
-  const { exact_product, max_steps, min_yield, ...fields } = constraints.value
+  if (labMode.value) return { ...spliceForm.value, dataset: spliceDataset.value }
+  const { exact_product, max_steps, min_yield, starting_material, ...fields } = constraints.value
+  const inputs = splicing.value
+    ? { ...spliceForm.value, dataset: spliceDataset.value }
+    : { starting_material, query: query.value.trim(), dataset: dataset.value, max_hops: maxHops.value }
   return {
-    ...fields, query: query.value.trim(), dataset: dataset.value, max_hops: maxHops.value,
+    ...fields, ...inputs,
     min_yield: minTotalYield.value !== '' ? Number(minTotalYield.value) : undefined,
   }
 })
@@ -335,13 +381,14 @@ const limitSummary = computed(() => {
 
 // Only the self-contained example may run on arrival. Real searches stay explicit.
 onMounted(() => {
-  if (route.query.demo === 'multistep') findPaths(false)
+  if (!splicing.value && route.query.demo === 'multistep') findPaths(false)
 })
 
 async function findPaths(reveal = true) {
   dismissSuggestions()
   pathKey.value = JSON.stringify(pathRequest.value)
   pathLoading.value = true
+  spliceIndex.value = 0
   pathError.value = ''
   paths.value = null
   try {
@@ -361,17 +408,17 @@ const requestKey = computed(() => JSON.stringify([query.value.trim(), constraint
 const outdated = computed(() => Boolean(result.value && submitted.value !== requestKey.value))
 const appliedFilters = computed(() => describeFilters(result.value?.filter_matches?.filters))
 
-async function startAnalysis() {
+async function startAnalysis(reveal = true) {
   const target = query.value.trim()
-  if (!target || busy.value) return
-  const invalid = constraintPanel.value.querySelector('input:invalid')
+  if (busy.value || (splicing.value ? !spliceForm.value : !target)) return
+  const invalid = !labMode.value && constraintPanel.value.querySelector('input:invalid')
   if (invalid) {
     constraintPanel.value.open = true
     invalid.reportValidity()
     return
   }
   if (!importLoading.value && !importConfirmLoading.value) importOpen.value = false
-  if (multi.value) return findPaths()
+  if (multi.value) return findPaths(reveal)
   if (!canReplaceDraft()) return
   editedDraft.value = false
   activeRoute.value = 0
@@ -445,9 +492,20 @@ async function createPlan(reaction) {
         <div class="planner-head">
           <div class="planner-mode" aria-label="规划方式" role="group">
             <button type="button" :aria-pressed="!multi" :disabled="busy" @click="setMode(false)">直接反应</button>
-            <button type="button" :aria-pressed="multi" :disabled="busy" @click="setMode(true)">多步合成</button>
+            <button type="button" :aria-pressed="multi && !splicing" :disabled="busy" @click="setMode(true)">多步合成</button>
+            <button type="button" :aria-pressed="splicing" :disabled="busy" @click="setMode(true, true)">跨论文拼接</button>
           </div>
-          <div class="demo-row" v-if="multi && dataset === 'example'">
+          <div class="demo-row" v-if="splicing">
+            <template v-if="spliceDataset === 'example'">
+              <span class="sim"><UiIcon name="flask" :size="15" />模拟数据</span>
+              <button :disabled="busy" type="button" @click="resetSplice('library')">切回当前反应库</button>
+            </template>
+            <template v-else>
+              <span><UiIcon name="database" :size="15" />当前反应库</span>
+              <button :disabled="busy" type="button" @click="resetSplice('example')">查看拼接示例</button>
+            </template>
+          </div>
+          <div class="demo-row" v-else-if="multi && dataset === 'example'">
             <span class="sim"><UiIcon name="flask" :size="15" />模拟数据</span>
             <button :disabled="busy" type="button" @click="setDataset('library')">切回当前反应库</button>
           </div>
@@ -457,7 +515,18 @@ async function createPlan(reaction) {
             <button v-else :disabled="busy" type="button" @click="useDemoCase">填入案例</button>
           </div>
         </div>
-        <div class="ip-search" :class="{ chained: multi }">
+        <div class="splice-mode" v-if="splicing" role="group" aria-label="拼接方式">
+          <button type="button" :aria-pressed="!automatic" :disabled="busy" @click="chooseSpliceMode(false)">手动选论文</button>
+          <button type="button" :aria-pressed="automatic" :disabled="busy" @click="chooseSpliceMode(true)">按实验室条件自动拼接</button>
+        </div>
+        <LabSplice v-if="labMode" :key="'lab-' + spliceRevision" v-model="spliceForm" :dataset="spliceDataset"
+          :initial-start="startingMaterial" :initial-target="query" :busy="busy" @import="openPaperImport"
+          @ready="startAnalysis(false)" @submit="startAnalysis()" />
+        <SplicePicker v-else-if="splicing" :key="spliceRevision" v-model="spliceForm" :dataset="spliceDataset"
+          :retained="pathOutdated ? [] : paths?.routes[spliceIndex]?.segments || []"
+          :busy="busy" @ready="startAnalysis(false)" @submit="startAnalysis" @demo="resetSplice('example')"
+          @import="openPaperImport" />
+        <div v-else class="ip-search" :class="{ chained: multi }">
           <label class="field">
             <span>起始原料</span>
             <input v-model="startingMaterial" maxlength="200" :placeholder="multi ? '完整原料名（可选）' : '例如：苯甲醛（可选）'" />
@@ -479,7 +548,7 @@ async function createPlan(reaction) {
           </button>
         </div>
         <ReactionSuggestions :items="searchResults" @select="fillTarget" @dismiss="dismissSuggestions" />
-        <div class="options">
+        <div v-if="!labMode" class="options">
           <label v-if="!multi" class="matching">
             <input v-model="exactProduct" type="checkbox" />精确匹配产物
           </label>
@@ -549,6 +618,15 @@ async function createPlan(reaction) {
                 <label class="field"><span>温度</span><input v-model="reaction.temperature_text" placeholder="例如 80 °C" /></label>
                 <label class="field"><span>时间</span><input v-model="reaction.time_text" placeholder="例如 3 h" /></label>
               </div>
+              <details class="resource-fields">
+                <summary>核对设备与物料</summary>
+                <p>同类项目用分号分隔。原文未说明请留空，只有明确不需要时才填“无”。</p>
+                <div class="import-edit-grid">
+                  <label class="field" v-for="(label, key) in {equipment:'设备', reagents:'试剂', solvents:'溶剂', catalysts:'催化剂'}" :key="key">
+                    <span>{{ label }}</span><input v-model="reaction.resourceFields[key]" placeholder="未记录" />
+                  </label>
+                </div>
+              </details>
               <label class="field"><span>文献来源</span><textarea v-model="reaction.source_text" rows="2" placeholder="期刊、年份、DOI 或专利" /></label>
             </fieldset>
           </div>
@@ -558,7 +636,8 @@ async function createPlan(reaction) {
           <p v-if="importError" class="import-error">{{ importError }}</p>
           <div v-if="importMessage" ref="importResult" class="import-result">
             <p role="status" class="import-success">{{ importMessage }}</p>
-            <template v-if="importedProducts.length">
+            <button v-if="splicing" class="import-button" @click="importOpen = false">{{ labMode ? '返回自动匹配' : '返回论文选择' }}</button>
+            <template v-else-if="importedProducts.length">
               <label class="field"><span>本次导入的产物</span>
                 <select v-model="chosenProduct">
                   <option v-for="name in importedProducts" :key="name" :value="name">{{ name }}</option>
@@ -569,7 +648,7 @@ async function createPlan(reaction) {
           </div>
       </section>
 
-      <section v-if="!editorOpen && !importOpen && !busy && (multi ? !paths && !pathError : !result)" class="starter">
+      <section v-if="!splicing && !editorOpen && !importOpen && !busy && (multi ? !paths && !pathError : !result)" class="starter">
         <div class="starter-text">
           <h2>{{ multi ? '从中间产物找到连续路线' : '从一条反应开始' }}</h2>
           <p v-if="multi">按完整物质名串联 2 至 5 段反应。只填目标产物，可反查可能的起点。</p>
@@ -587,7 +666,7 @@ async function createPlan(reaction) {
         <p v-if="pathLoading" role="status" class="analysis-summary">正在连接中间产物并核对各段条件…</p>
         <p v-else-if="pathError" role="alert" class="error-toast">{{ pathError }}</p>
         <MultiStepResults v-else-if="paths" :result="paths" :outdated="pathOutdated"
-          @direct="openDirect" @example="fillExample" @library="setDataset('library')" />
+          @select="spliceIndex = $event" @direct="openDirect" @example="fillExample" @library="setDataset('library')" />
       </div>
       <div v-show="!multi">
       <p v-if="loading" role="status" class="analysis-summary">正在检索反应、核对实验室条件并整理分析结果…</p>
@@ -678,6 +757,12 @@ async function createPlan(reaction) {
 </template>
 
 <style scoped>
+.resource-fields summary { cursor:pointer; font-size:13px; color:var(--primary) }
+.resource-fields p { font-size:12px; color:var(--text-light); margin:6px 0 }
+.splice-mode { display:inline-flex; background:#f0f3fa; border-radius:9px; padding:4px; gap:4px; margin-bottom:17px; max-width:100% }
+.splice-mode button { color:var(--text-light); font-size:13px; font-weight:600; padding:7px 13px; border-radius:6px; cursor:pointer; background:none; border:0 }
+.splice-mode button[aria-pressed=true] { background:white; box-shadow:0 1px 4px #1939721a; color:var(--primary) }
+@media (max-width:440px) { .splice-mode button { padding:6px; font-size:12px } }
 .planner-title,.planner-head,.tools,.planner-mode,.demo-row,.demo-row span,.options summary,.matching { display:flex; align-items:center; gap:9px }
 .planner-title,.planner-head { justify-content:space-between; flex-wrap:wrap }
 .planner-title h1 { margin-right:8px }
@@ -841,6 +926,10 @@ async function createPlan(reaction) {
   .chained .field:not(.depth) { grid-column:1/-1 }
   .matching { float:none; margin-bottom:6px }
   .current-limits { max-width:100%; margin-left:0 }
+}
+@media(max-width:440px){
+  .planner-mode { gap:4px; justify-content:space-between }
+  .planner-mode button { font-size:14px; padding-inline:0 }
 }
 @media(max-width:375px){.constraint-grid,.ip-search.chained { grid-template-columns:1fr }.chained .search-btn { grid-column:1 }}
 

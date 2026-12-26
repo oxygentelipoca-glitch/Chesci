@@ -73,7 +73,43 @@ def main():
             assert client.post("/api/chemistry/analyze", json={"query": "  "}).status_code == 422
             check_paths(client, post)
             check_search_and_graph(client, post, query)
+            check_laboratory(client)
     print("通过：重复初始化、80/45 °C 约束、离线草案和来源、产物检索、入库去重、图谱关联及分页。")
+
+
+def check_laboratory(client):
+    """Only test inside the disposable demo databases."""
+    path = "/api/chemistry/laboratory"
+
+    def account(name):
+        result = client.post("/auth/register", json={"username": name, "password": "test-only"})
+        return {"Authorization": "Bearer " + result.json()["data"]["token"]}
+
+    alice, bob = account("lab-one"), account("lab-two")
+    assert client.get(path).status_code == 401
+    entry = {"kind": "equipment", "name": "仪器甲", "quantity": 1, "unit": "台"}
+    settings = {"revision": 0, "name": "测试档案", "max_temperature": 60,
+                "items": [entry], "enforce": ["equipment"]}
+    assert client.put(path, json=settings).status_code == 401
+    for invalid in [{"user_id": 2}, {"min_temperature": 70}, {"items": [entry, entry]},
+                    {"items": [entry | {"quantity": -1}]}, {"items": [entry | {"quantity": 0.5}]}]:
+        assert client.put(path, headers=alice, json=settings | invalid).status_code == 422
+    saved = client.put(path, headers=alice, json=settings).json()["data"]
+    assert saved["revision"] == 1 and client.get(path, headers=alice).json()["data"] == saved
+    assert client.get(path, headers=bob).json()["data"] is None
+    assert client.put(path, headers=alice, json=settings).status_code == 409
+    query = {"query": "肉桂酸", "profile_revision": 1}
+    assert client.post(path + "/plan", json=query).status_code == 401
+    assert client.post(path + "/plan", json=query, headers=bob).status_code == 409
+    response = client.post(path + "/plan", json=query, headers=alice).json()["data"]
+    assert response["profile"]["name"] == settings["name"]
+    assert response["filters"]["stock_equipment"] is True and response["total"] == 0
+    assert client.post(path + "/plan", json=query | {"dataset": "example"}, headers=alice).status_code == 422
+    saved["items"][0]["enabled"] = False
+    assert client.put(path, headers=alice, json=saved).json()["data"]["revision"] == 2
+    assert client.put(path, headers=alice, json=saved).status_code == 409
+    assert client.post(path + "/plan", json=query, headers=alice).status_code == 409
+    print("实验室档案：未登录拒绝、账号隔离、档案持久化、数据校验和过期版本保护通过。")
 
 
 def check_paths(client, post):
@@ -121,6 +157,43 @@ def check_paths(client, post):
     assert last["other_inputs"] == ["丙二酸"] and len(last["source_refs"]) == 2
     assert post("multistep", **request, top_n=1)["total"] == 3
     print("多步：模拟与库隔离、输入验证、跨来源连接、条件、收率、原文出处通过。")
+    check_splice(client, post, request)
+
+
+def check_splice(client, post, request):
+    base = "/api/chemistry/multistep"
+    library = client.get(base + "/sources").json()["data"]["sources"]
+    assert len(library) == 2  # the built-in simulated data must not appear
+    ids = {paper["file"]: paper["id"] for paper in library}
+    a, b = ids["path-source.json"], ids["published-cinnamic-acid.json"]
+    assert a.startswith("pdf:") and b == "doi:10.22146/ijc.21626"
+    splice = dict(source_a=a, source_b=b, intermediate="苯甲醛")
+    result = post("multistep", **request, splice=splice)
+    assert result["total"] == 1
+    path = result["routes"][0]
+    assert path["junction"] == {"split_after": 1, "intermediate": "苯甲醛"}
+    assert [s["side"] for s in path["segments"]] == ["A", "B"]
+    assert path["segments"][1]["literature_doi"] == "10.22146/ijc.21626"
+    assert path["status"] == "unknown" and not path["contains_example"]
+    for bad in [{"source_a": b}, {"source_a": "demo:a"}, {"intermediate": "化合物 1"}]:
+        assert client.post(base, json=request | {"splice": splice | bad}).status_code == 422
+    demo = post("multistep", query="产物乙", starting_material="原料甲", max_hops=5,
+                dataset="example", splice={"source_a": "demo:a", "source_b": "demo:b"})
+    assert demo["total"] == 2 and all(p["contains_example"] for p in demo["routes"])
+    assert client.get(base + "/sources").json()["data"]["sources"] == library
+    # No paper IDs supplied. One paper lacks a temperature: do not recommend it.
+    auto = post("multistep", **request, lab={})
+    assert not auto["routes"] and auto["screening"]["unknown"] == 1
+    unqualified = dict(starting_material="原料甲", query="产物乙", dataset="example", max_hops=5)
+    result = post("multistep", **unqualified, lab={}, max_temperature=60)
+    assert result["total"] == 1 and result["screening"]["examined"] == 4
+    assert result["routes"][0]["splice"]["source_b"]["id"] == "demo:b"
+    for bad in [dict(lab={}), dict(lab={}, min_yield=80), dict(lab={}, splice=splice),
+                dict(lab={"min_temperature": 50}, max_temperature=40),
+                dict(lab={"allowed_solvents": []}), dict(lab={"extra": 1})]:
+        assert client.post(base, json=unqualified | bad).status_code == 422
+    print("实验室自动拼接：自动选来源、未知项拦截、模式互斥及参数校验通过。")
+    print("跨论文拼接：文件与 DOI 来源、指定衔接点、排除同源与模拟混用、切分及出处通过。")
 
 
 def check_search_and_graph(client, post, query):

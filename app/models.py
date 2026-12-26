@@ -136,3 +136,9 @@ class SearchHistory(SQLModel, table=True):
     created_at: datetime = Field(
         default_factory=datetime.utcnow
     )
+
+class Laboratory(SQLModel, table=True):
+    """One private, revisioned laboratory profile per account."""
+    user_id: int = Field(primary_key=True, foreign_key="user.id")
+    revision: int
+    content: str
