@@ -1,7 +1,6 @@
 <script setup>
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import UiIcon from '../components/UiIcon.vue'
 import ReactionScheme from '../components/ReactionScheme.vue'
 import { login, register } from '../api/auth.js'
 
@@ -13,13 +12,11 @@ const password = ref('')
 const loading = ref(false)
 const errorMsg = ref('')
 
-function fillDemo() {
-  switchMode('login')
-  username.value = 'demo'
-  password.value = 'demo123'
-}
-
+const registered = ref(false)
 function switchMode(m) {
+  if (loading.value) return
+  registered.value = false
+  password.value = ''
   mode.value = m
   errorMsg.value = ''
 }
@@ -36,8 +33,12 @@ async function submit() {
       await login(username.value.trim(), password.value)
     } else {
       await register(username.value.trim(), password.value)
+      password.value = ''
+      mode.value = 'login'
+      registered.value = true
+      return
     }
-    // Preserve internal deep links (including the multi-step example) after login.
+
     const redirect = route.query.redirect
     const dest = typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')
       ? router.resolve(redirect) : null
@@ -66,19 +67,17 @@ async function submit() {
       <h2>{{ mode === 'login' ? '登录工作台' : '创建账号' }}</h2>
       <div class="lc-tabs"><button v-for="[value,label] in [['login','登录'],['register','注册']]" :key="value" :aria-pressed="mode === value" type="button" @click="switchMode(value)">{{ label }}</button></div>
       <form @submit.prevent="submit">
-        <label>用户名<input v-model="username" placeholder="用户名" autocomplete="username" required /></label>
-        <label>密码<input v-model="password" type="password" placeholder="密码（至少 4 位）" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" required /></label>
+        <p v-if="registered && !errorMsg" role="status" class="created">账号已创建，请输入密码登录。</p>
+        <label>用户名<input v-model="username" placeholder="用户名" maxlength="64" autocomplete="username" required /></label>
+        <label>密码<input v-model="password" type="password" :placeholder="mode === 'login' ? '请输入密码' : '设置密码，至少 8 位'" :minlength="mode === 'login' ? 1 : 8" maxlength="128" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" required /></label>
         <p v-if="errorMsg" role="alert" class="lc-error">{{ errorMsg }}</p>
         <button class="submit" type="submit" :disabled="loading">{{ loading ? '请稍候…' : (mode === 'login' ? '登录' : '注册') }}</button>
       </form>
-      <div class="lc-hint" v-if="mode === 'login'">
-        <div>演示账号 <b>demo</b>　密码 <b>demo123</b></div>
-        <button :disabled="loading" @click="fillDemo">填入账号 <UiIcon name="arrow" :size="15" /></button>
-      </div>
     </section>
   </main>
 </template>
 <style scoped>
+.created { background:#ecfaf5;color:#11684c;border-radius:8px;padding:12px 14px;font-size:14px }
 .login-root { min-height:100svh; display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); background:#fff }
 .folio { background:#142c6c radial-gradient(#2a4484 .9px,transparent 1px) 0 0/23px 23px; color:white; display:flex; flex-direction:column; justify-content:space-between; gap:42px; padding:clamp(35px,5vw,86px) }
 .brand { color:white; font-size:26px; letter-spacing:-1px }
@@ -99,9 +98,6 @@ input { border:1px solid #ced9e9; border-radius:8px; padding:13px 14px; font-siz
 .submit { color:white; background:var(--primary); border-radius:8px; min-height:47px; font-weight:650; font-size:16px; margin-top:4px }
 .submit:hover { background:#273fae }
 .submit:disabled { opacity:.6 }
-.lc-hint { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; color:var(--text-light); font-size:13px; margin-top:20px; background:#f3f6ff; padding:12px 15px; border-radius:8px }
-.lc-hint b { color:#263859; font-weight:600 }
-.lc-hint button { color:var(--primary); font-weight:600; padding:4px 0 }
 .lc-error { color:var(--danger); font-size:13px }
 @media(max-width:720px){
  .login-root { grid-template-columns:1fr; align-content:start }

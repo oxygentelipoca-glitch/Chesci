@@ -11,7 +11,7 @@ from app.routers import auth, chat, chemistry, files, upload
 
 logging.basicConfig(level=logging.INFO)
 
-app = FastAPI(title="RAG AI助手")
+app = FastAPI(title="ChemFinder", version="1.0.0", docs_url=None, redoc_url=None, openapi_url=None)
 
 app.add_middleware(
     CORSMiddleware,
@@ -62,4 +62,4 @@ app.include_router(files.router)
 
 @app.get("/")
 def root():
-    return api_success("RAG AI服务运行正常", {"status": "ok"})
+    return api_success("ChemFinder 服务运行正常", {"status": "ok"})

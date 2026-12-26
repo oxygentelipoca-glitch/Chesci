@@ -20,22 +20,8 @@ class RegisterRequest(BaseModel):
     password: str
 
 
-def _ensure_demo_user() -> User:
-    with Session(engine) as session:
-        existing_user = session.exec(select(User).where(User.username == "demo")).first()
-        if existing_user is not None:
-            return existing_user
-
-        demo_user = User(username="demo", password_hash=hash_password("demo123"))
-        session.add(demo_user)
-        session.commit()
-        session.refresh(demo_user)
-        return demo_user
-
-
 @router.post("/login")
 def login(request: LoginRequest):
-    _ensure_demo_user()
 
     with Session(engine) as session:
         user = session.exec(select(User).where(User.username == request.username)).first()
@@ -56,8 +42,9 @@ def login(request: LoginRequest):
 
 @router.post("/register")
 def register(request: RegisterRequest):
-    if not request.username or len(request.password) < 4:
-        return api_error("用户名不能为空，密码至少 4 位", status_code=400)
+    request.username = request.username.strip()
+    if not 1 <= len(request.username) <= 64 or not 8 <= len(request.password) <= 128:
+        return api_error("用户名须为 1 至 64 位，密码须为 8 至 128 位", status_code=400)
 
     with Session(engine) as session:
         existing_user = session.exec(select(User).where(User.username == request.username)).first()
@@ -69,16 +56,7 @@ def register(request: RegisterRequest):
         session.commit()
         session.refresh(user)
 
-        token = create_access_token(user.id, user.username)
-        return api_success(
-            "注册成功",
-            {
-                "token": token,
-                "token_type": "bearer",
-                "user": user.username,
-                "user_id": user.id,
-            },
-        )
+        return api_success("注册成功", {"user": user.username, "user_id": user.id})
 
 
 @router.get("/me")

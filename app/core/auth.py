@@ -14,8 +14,11 @@ from sqlmodel import Session, select
 security = HTTPBearer(auto_error=False)
 
 
+_session_secret = secrets.token_urlsafe(48)
+
+
 def _get_secret() -> str:
-    return os.getenv("JWT_SECRET", "dev-secret-key")
+    return os.getenv("JWT_SECRET") or _session_secret
 
 
 def hash_password(password: str) -> str:

@@ -2,7 +2,13 @@
 import { onMounted, ref } from 'vue'
 import { getStats, getExtractionLogs } from '../api/chemistry.js'
 import UiIcon from '../components/UiIcon.vue'
-import ReactionScheme from '../components/ReactionScheme.vue'
+import { useRouter } from 'vue-router'
+const router = useRouter()
+const start = ref('')
+const target = ref('')
+function search() {
+  if (target.value) router.push({path:'/route-planning',query:{target:target.value,start:start.value || undefined}})
+}
 
 const stats = ref(null)
 const logs = ref(null)
@@ -12,7 +18,7 @@ const statusLabels = { success:'已完成', failed:'失败', partial:'部分完�
 const metrics = [['反应记录', 'reactions'], ['反应图式', 'schemes'], ['来源文献', 'literatures']]
 const tools = [
   { icon:'filter', name:'实验室自动拼接', path:'/route-planning?mode=lab', detail:'按实验室档案筛选两篇论文中可以衔接的片段' },
-  { icon:'layers', name:'试用自动拼接', path:'/route-planning?demo=lab', detail:'4 份模拟来源 · 调整温度查看匹配与排除原因' },
+  { icon:'layers', name:'跨论文拼接', path:'/route-planning?mode=splice', detail:'选择两篇论文，按共同中间体衔接前后两段' },
   { icon:'route', name:'多步合成', path:'/route-planning?mode=multi', detail:'按中间产物串联反应，逐段核对条件和出处' },
   { icon:'graph', name:'知识图谱', path:'/knowledge-graph', detail:'沿化合物节点追踪反应关系' },
   { icon:'book', name:'文献检索', path:'/literature', detail:'在本地记录或学术索引中查找来源' },
@@ -30,12 +36,18 @@ onMounted(() => {
       <RouterLink class="action primary" to="/route-planning"><UiIcon name="route" />规划新路线</RouterLink>
     </header>
     <section class="case">
-      <div><p class="case-label"><UiIcon name="flask" :size="17" /> 合成路线演示</p><h2>从苯甲醛到肉桂酸</h2>
-        <p class="case-copy">输入实验室条件，比较候选反应的收率、温度与文献依据。</p>
-        <RouterLink class="primary-link" :to="{path:'/route-planning', query:{demo:'cinnamic-acid'}}">打开演示案例</RouterLink>
-        <RouterLink class="plain-link" to="/route-planning?demo=multistep">查看多步模拟案例 <UiIcon name="arrow" :size="17" /></RouterLink>
+      <div>
+        <p class="case-label"><UiIcon name="database" :size="17" /> 文献反应库</p>
+        <h2>合成路线检索</h2>
+        <p class="case-copy">从目标产物出发，比较记录中的反应条件与收率。</p>
+        <RouterLink class="primary-link" to="/route-planning?import=pdf">导入 PDF</RouterLink>
+        <RouterLink class="plain-link" to="/route-planning?mode=multi">多步合成 <UiIcon name="arrow" :size="17" /></RouterLink>
       </div>
-      <ReactionScheme class="case-scheme" />
+      <form class="search-card" @submit.prevent="search">
+        <label>起始原料 <small>选填</small><input v-model.trim="start" placeholder="输入原料名称" /></label>
+        <label>目标产物<input required v-model.trim="target" placeholder="输入名称、结构或 CAS 号" /></label>
+        <button class="action primary" :disabled="!target">检索路线 <UiIcon name="arrow" :size="17" /></button>
+      </form>
     </section>
     <div class="bench">
       <section class="records"><h2><UiIcon name="database" /> 反应数据库</h2>
@@ -59,6 +71,11 @@ onMounted(() => {
   </MainLayout>
 </template>
 <style scoped>
+.search-card { display:grid; gap:14px; padding:22px; color:var(--text); border-radius:14px; background:#fff; box-shadow:0 5px 25px #04163733 }
+.search-card label {font-size:14px;font-weight:600}
+.search-card small {color:var(--text-light);font-weight:400}
+.search-card input {display:block;width:100%;padding:10px 12px;font:inherit;font-weight:400;color:inherit;border:1px solid var(--border);border-radius:8px;margin-top:5px}
+.search-card button {justify-content:center}
 .page-intro { display:flex; align-items:center; justify-content:space-between; gap:10px }
 .case { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:3%; padding:clamp(26px,3.2vw,49px); background:#152e6d radial-gradient(#304e92 .8px, transparent 1px) 0 0 /21px 21px; color:white; border-radius:16px }
 .case-label { color:#c7dafe; font-size:14px; font-weight:550; margin-bottom:10px }

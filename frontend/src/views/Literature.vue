@@ -59,7 +59,7 @@ async function doSearch() {
 <template>
   <MainLayout>
     <div class="lit-root">
-      <header class="page-intro"><h1>文献检索</h1><p>{{ mode === 'local' ? '按 CAS 号、文献标题或反应物与产物检索已收录的记录。' : '通过 OpenAlex 或 Crossref 查找学术论文与 DOI。' }}</p></header>
+      <header class="page-intro"><h1>文献检索</h1><p>{{ mode === 'local' ? '按 CAS 号、论文题名、DOI 或反应物与产物检索已收录的记录。' : '通过 OpenAlex 或 Crossref 查找学术论文与 DOI。' }}</p></header>
 
       <section class="search-panel">
       <div class="lit-tabs">
@@ -81,11 +81,6 @@ async function doSearch() {
         <button class="action primary" @click="doSearch" :disabled="loading || !query.trim()"><UiIcon name="search" />{{ loading ? '检索中...' : '检索' }}</button>
       </div>
 
-      <div v-if="!loading && !searched" class="examples">
-        <span>试试这些关键词</span>
-        <button v-for="word in (mode === 'local' ? ['肉桂酸', '苯甲醛', '丙二酸'] : ['cinnamic acid', 'Knoevenagel condensation'])"
-          :key="word" @click="query = word">{{ word }}</button>
-      </div>
       </section>
       <p v-if="errorMsg" class="lit-error">{{ errorMsg }}</p>
       <p v-if="total && !loading" role="status" class="lit-total">“{{ searched }}” 匹配 {{ total }} 条结果</p>
@@ -103,8 +98,10 @@ async function doSearch() {
               <span v-if="r.yield_ != null">收率: {{ r.yield_ }}</span>
               <span v-if="r.scheme_number">Scheme #{{ r.scheme_number }}</span>
             </div>
-            <div class="lc-footer" v-if="r.literature_title">
-              <span>{{ r.literature_title }}</span>
+            <div class="citation" v-if="r.literature_title || r.journal || r.doi">
+              <strong v-if="r.literature_title">{{ r.literature_title }}</strong>
+              <span v-if="r.journal || r.authors">{{ [r.authors, r.journal].filter(Boolean).join(' · ') }}</span>
+              <a v-if="r.doi" :href="'https://doi.org/' + encodeURI(r.doi)" target="_blank" rel="noopener noreferrer">查看论文 · {{ r.doi }} ↗</a>
             </div>
           </div>
         </template>
@@ -155,10 +152,11 @@ async function doSearch() {
 .lit-search { display:flex; gap:10px }
 .lit-search input { flex:1; min-width:0; padding:11px 14px; border:1px solid #cfd9e8; border-radius:8px; font-size:14px }
 .lit-search button { padding-inline:25px }
-.examples { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:18px; color:var(--text-light); font-size:13px }
-.examples button { border:0; padding:5px 11px; border-radius:6px; background:var(--primary-pale); color:var(--primary); cursor:pointer; font-size:13px }
-.examples button:hover { background:#dce6fc }
-@media(max-width:560px){.search-panel { padding:0 14px 14px } .lit-search button {padding-inline:12px} .lit-source {margin-left:0;flex-basis:100%} .examples span {width:100%}}
+.citation {display:grid;gap:6px;line-height:1.6;margin-top:11px;padding-top:11px;border-top:1px solid var(--border);overflow-wrap:anywhere}
+.citation strong {font-size:15px;color:var(--text);font-weight:600}
+.citation span {font-size:13px;color:var(--text-light)}
+.citation a {font-size:13px;color:var(--primary)}
+@media(max-width:560px){.search-panel { padding:0 14px 14px } .lit-search button {padding-inline:12px} .lit-source {margin-left:0;flex-basis:100%}}
 .lit-error { font-size: 13px; color: #991b1b; margin-bottom: 12px; }
 .lit-total { font-size: 12px; color: var(--text-light); margin-bottom: 12px; }
 

@@ -1,6 +1,6 @@
 [project]
-name = "chemroute"
-version = "0.2.0"
+name = "chemfinder"
+version = "1.0.0"
 description = "ChemFinder — 化学合成路线智能分析系统"
 readme = "README.md"
 requires-python = ">=3.12"

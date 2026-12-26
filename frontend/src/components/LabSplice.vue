@@ -8,10 +8,10 @@ const props = defineProps({
 })
 const emit = defineEmits(['submit', 'ready', 'import'])
 const model = defineModel()
-const demo = props.dataset === 'example'
+
 const profile = ref(null)
 const using = ref(false)
-const pending = ref(!demo)
+const pending = ref(true)
 const profileError = ref(false)
 const summary = computed(() => {
   const p = profile.value
@@ -26,11 +26,11 @@ const summary = computed(() => {
   }
   return values
 })
-const start = ref(demo ? '原料甲' : props.initialStart || '')
-const target = ref(demo ? '产物乙' : props.initialTarget || '')
+const start = ref(props.initialStart || '')
+const target = ref(props.initialTarget || '')
 const hops = ref(5)
 const low = ref('')
-const high = ref(demo ? 60 : '')
+const high = ref('')
 const duration = ref('')
 const yieldLimit = ref('')
 const solvents = ref('')
@@ -71,7 +71,7 @@ const warning = computed(() => {
 })
 watch(form, value => { model.value = value }, { immediate: true })
 onMounted(async () => {
-  if (demo) return emit('ready')
+
   try {
     profile.value = await getLaboratory()
     using.value = summary.value.length > 0
@@ -95,7 +95,7 @@ function reset() {
     </div>
     <div class="bar">
       <strong><UiIcon name="filter" :size="16" />实验室条件</strong>
-      <RouterLink v-if="!demo" to="/laboratory">{{ profile ? '管理实验室档案' : '设置我的实验室' }}</RouterLink>
+      <RouterLink to="/laboratory">{{ profile ? '管理实验室档案' : '设置我的实验室' }}</RouterLink>
       <button v-if="!using" type="button" @click="reset">清空条件</button>
     </div>
     <p v-if="profileError" class="warning">档案读取失败。当前仅使用手填条件，请刷新或重新登录。</p>
@@ -126,7 +126,7 @@ function reset() {
       <div>
         <p v-if="warning" class="warning" role="status">{{ warning }}</p>
         <p>自动选两篇论文和衔接点，只返回符合已填限制的路线。物料按完整名称核对，缺少记录不算通过。</p>
-        <p v-if="!demo">反应库需有两篇可衔接的论文。<button type="button" @click="emit('import')">导入论文 PDF</button></p>
+        <p>反应库需有两篇可衔接的论文。<button type="button" @click="emit('import')">导入论文 PDF</button></p>
       </div>
       <button class="action primary" type="submit" :disabled="busy || !!warning || !target.trim()">
         <UiIcon name="route" />{{ busy ? '核对中…' : '自动匹配并拼接' }}

@@ -61,7 +61,7 @@ from app.chemistry.agent import generate_experiment_plan
 from app.chemistry.paper_import import Citation, extract_paper_preview
 from app.chemistry.scifinder_import import import_reviewed_reactions
 
-router = APIRouter(prefix="/api/chemistry", tags=["Chemistry"])
+router = APIRouter(prefix="/api/chemistry", tags=["Chemistry"], dependencies=[Depends(get_current_user)])
 router.include_router(lab_router)
 logger = logging.getLogger(__name__)
 
@@ -203,9 +203,16 @@ def _extract_scifinder_preview(pdf_bytes: bytes, max_schemes: int, model: str, d
     }
 
 
+def _count_pages(data: bytes) -> int:
+    import pdfplumber
+    with pdfplumber.open(BytesIO(data)) as pdf:
+        return len(pdf.pages)
+
+
 @router.post("/import/scifinder/preview")
 async def preview_scifinder_import(
     file: UploadFile = File(...),
+    review: Optional[UploadFile] = File(default=None),
     max_schemes: int = Form(default=5, ge=1, le=20),
     document_type: Literal["scifinder", "paper"] = Form(default="scifinder"),
     current_user: dict = Depends(get_current_user),
@@ -216,7 +223,7 @@ async def preview_scifinder_import(
     if file.size is not None and file.size > SCIFINDER_MAX_PDF_BYTES:
         await file.close()
         return api_error("PDF 文件不能超过 20 MB", status_code=413)
-    if not os.getenv("DEEPSEEK_API_KEY"):
+    if review is None and not os.getenv("DEEPSEEK_API_KEY"):
         await file.close()
         return api_error("服务器尚未配置 DEEPSEEK_API_KEY，无法提取 PDF", status_code=503)
 
@@ -226,6 +233,29 @@ async def preview_scifinder_import(
         return api_error("PDF 文件不能超过 20 MB", status_code=413)
     if not pdf_bytes.startswith(b"%PDF-"):
         return api_error("文件内容不是有效的 PDF", status_code=415)
+
+    if review is not None:
+        raw = await review.read(4 * 1024 * 1024 + 1)
+        await review.close()
+        if len(raw) > 4 * 1024 * 1024:
+            return api_error("校对稿不能超过 4 MB", status_code=413)
+        try:
+            saved = SciFinderImportConfirmation.model_validate_json(raw)
+        except ValueError:
+            return api_error("校对稿格式错误，请使用导出的 JSON 文件", status_code=422)
+        if hashlib.sha256(pdf_bytes).hexdigest() != saved.source_sha256:
+            return api_error("校对稿与 PDF 不匹配，请重新选择原文件", status_code=422)
+        try:
+            pages = await run_in_threadpool(_count_pages, pdf_bytes)
+        except Exception:
+            return api_error("无法读取 PDF 页数，请检查文件", status_code=422)
+        if pages != saved.page_count or any(r.page > pages or any(c.page > pages for c in r.paper_evidence)
+                                           for r in saved.reactions):
+            return api_error("校对稿页码与 PDF 不符", status_code=422)
+        result = saved.model_dump(by_alias=True, exclude_none=True)
+        result.update(file_name=os.path.basename(file.filename), document_type=document_type,
+                      model="本地校对稿", restored=True)
+        return api_success("已核对 PDF 指纹及页数", result)
 
     model = os.getenv("LLM_MODEL", "deepseek-chat")
     try:
@@ -570,14 +600,14 @@ class MultiStepRequest(LabConstraints):
     query: str = Field(min_length=1, max_length=500)
     starting_material: Optional[str] = Field(default=None, max_length=200)
     max_hops: int = Field(default=3, ge=2, le=5)
-    dataset: Literal["library", "example"] = "library"
+    dataset: Literal["library"] = "library"
     top_n: int = Field(default=8, ge=1, le=20)
     splice: Optional[SpliceRequest] = None
     lab: Optional[LabSpliceOptions] = None
 
 
 @router.get("/multistep/sources")
-def splice_sources(dataset: Literal["library", "example"] = "library",
+def splice_sources(dataset: Literal["library"] = "library",
                    session: Session = Depends(get_chemistry_session)):
     """仅返回有来源的反应摘要，供选择两篇论文与衔接点。"""
     return api_success("已读取拼接来源", list_splice_sources(session, dataset))

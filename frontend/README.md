@@ -1,5 +1,3 @@
-# Vue 3 + Vite
+# ChemFinder Web
 
-This template should help get you started developing with Vue 3 in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
-
-Learn more about IDE Support for Vue in the [Vue Docs Scaling up Guide](https://vuejs.org/guide/scaling-up/tooling.html#ide-support).
+在当前目录执行 npm ci、npm run build。发布启动器 serve_release.py 直接提供 dist 中的页面、资源和同源 API。开发模式使用 npm run dev，通过 CHEMFINDER_BACKEND_URL 指定后端地址。

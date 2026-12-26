@@ -32,3 +32,5 @@ models/
 .codewhale/
 CLAUDE.md
 scifinder_extracted.json
+
+/local-data/

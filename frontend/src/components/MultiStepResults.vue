@@ -13,12 +13,11 @@ const props = defineProps({
   result: { type: Object, required: true },
   outdated: Boolean,
 })
-defineEmits(['direct', 'example', 'library', 'select'])
+defineEmits(['direct', 'select'])
 const selected = ref(0)
 const path = computed(() => props.result.routes[selected.value])
 const sources = computed(() => path.value?.splice || props.result.splice)
 const screen = computed(() => props.result.screening)
-const example = computed(() => props.result.dataset === 'example')
 const selection = computed(() => props.result.routes.map(item => {
   if (item.yield_status && item.yield_status === item.status && item.status !== 'met') {
     return item.status === 'conflict' ? '估算总收率下界未达标' : '无法确认总收率达标'
@@ -87,7 +86,7 @@ async function exportPath() {
       <details v-if="screen.reasons.length" :open="!path">
         <summary>为什么排除其他组合？</summary>
         <p v-for="r in screen.reasons" :key="r.requirement + r.status">
-          {{ r.count }} 条 · {{ labels[r.status] }} · {{ r.requirement }}<template v-if="r.example">（记录示例：{{ r.example }}）</template>
+          {{ r.count }} 条 · {{ labels[r.status] }} · {{ r.requirement }}<template v-if="r.example">（记录：{{ r.example }}）</template>
         </p>
         <small>每条组合仅统计一项主要原因。只核对已填条件，未核实设备性能、实际用量和全部操作要求。</small>
       </details>
@@ -95,7 +94,7 @@ async function exportPath() {
     <div v-if="!path && screen" class="box empty">
       <UiIcon name="route" :size="30" />
       <h3>{{ result.truncated ? '已检查的范围内没有匹配' : '没有符合已填条件的跨论文路线' }}</h3>
-      <p v-if="screen.sources < 2">需要至少两篇不同的可用文献。请导入并校对论文，或试用拼接示例。</p>
+      <p v-if="screen.sources < 2">需要至少两篇不同的可用文献。请先导入并校对论文。</p>
       <p v-else-if="!screen.examined">未找到可衔接的两篇论文，请核对起点、目标名称和总段数上限。</p>
       <p v-else>没有组合通过全部要求。请核对上方排除原因，缺少记录的路线不会被自动采用。</p>
     </div>
@@ -110,9 +109,7 @@ async function exportPath() {
       <p v-if="result.direct_count">有 {{ result.direct_count }} 条直接反应记录，但不能串成多步反应。</p>
       <p v-if="result.precursors.length">已知上游原料：{{ result.precursors.join('、') }}。请核对名称、放宽段数或导入能连接这些原料的反应。</p>
       <p v-else>没有与这个产物名匹配的可用记录。请核对完整名称或导入相关 PDF。</p>
-      <button v-if="!example && result.direct_count" class="action" @click="$emit('direct')">返回直接反应</button>
-      <button v-if="!example" class="action" @click="$emit('example')">试用模拟数据</button>
-      <button v-else class="action" @click="$emit('library')">使用当前反应库</button>
+      <button v-if="result.direct_count" class="action" @click="$emit('direct')">返回直接反应</button>
     </div>
 
     <div v-else class="path-grid">
@@ -133,7 +130,7 @@ async function exportPath() {
               <span>估算总收率</span>
             </span>
             <span class="reason">{{ selection[i] }}</span>
-            <span v-if="!example && candidate.contains_example" class="flag">含内置模拟记录</span>
+            <span v-if="candidate.contains_example" class="flag">含内置模拟记录</span>
           </button>
         </div>
         <details class="sorting">
@@ -147,12 +144,11 @@ async function exportPath() {
           <div class="heading">
             <h2>路线 {{ selected+1 }}</h2>
             <span class="hops">{{ path.segments.length }} 段反应</span>
-            <span v-if="example" class="sample">模拟数据</span>
           </div>
           <button class="action export" :disabled="outdated || verifying || staleProfile" :aria-busy="verifying" @click="exportPath"><UiIcon name="export" :size="16" />{{ verifying ? '核对档案中…' : '导出路线报告' }}</button>
         </header>
         <p v-if="exportError" class="notice" role="alert">{{ exportError }}</p>
-        <p v-if="!example && path.contains_example" class="notice">此路径含内置模拟记录，只供演示，不是实验依据。</p>
+        <p v-if="path.contains_example" class="notice">此路径含内置模拟记录，只供演示，不是实验依据。</p>
         <div v-if="path.junction" class="joined">
           <section>
             <strong>A · 前 {{ path.junction.split_after }} 段</strong>
@@ -199,9 +195,9 @@ async function exportPath() {
           </details>
         </div>
         <p v-if="path.junction" class="footnote"><UiIcon name="info" :size="16" />
-          {{ example ? '本示例全部为模拟数据。' : '' }}<template v-if="screen">只核对已填限制，不代表设备和库存完备。</template>这是跨论文拼接候选，并非原文验证的完整路线。请核对衔接物的结构、立体构型、盐型、纯度与条件兼容性。
+          该路线由不同论文的记录拼接而成。可展开各段核对中间体与反应条件。
         </p>
-        <p v-else class="footnote"><UiIcon name="info" :size="16" />{{ example ? '本案例的收率与条件均为模拟值，仅用于演示。展开各段可查看记录依据。' : warning }}</p>
+        <p v-else class="footnote"><UiIcon name="info" :size="16" />{{ warning }}</p>
       </article>
     </div>
   </section>

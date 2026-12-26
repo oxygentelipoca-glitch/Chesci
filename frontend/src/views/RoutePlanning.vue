@@ -3,7 +3,6 @@ import { computed, nextTick, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, onBeforeRouteLeave } from 'vue-router'
 import { useReactionSearch } from '../composables/useReactionSearch.js'
 import UiIcon from '../components/UiIcon.vue'
-import ReactionMap from '../components/ReactionMap.vue'
 import LabSplice from '../components/LabSplice.vue'
 import SplicePicker from '../components/SplicePicker.vue'
 import MultiStepResults from '../components/MultiStepResults.vue'
@@ -25,14 +24,14 @@ const {
 } = useReactionSearch({ maxSuggestions: 40 })
 
 const route = useRoute()
-const automatic = ref(route.query.demo === 'lab' || route.query.mode === 'lab')
+const automatic = ref(route.query.mode === 'lab')
 const labMode = computed(() => splicing.value && automatic.value)
-const splicing = ref(automatic.value || route.query.mode === 'splice' || route.query.demo === 'splice')
-const spliceDataset = ref(['splice','lab'].includes(route.query.demo) ? 'example' : 'library')
+const splicing = ref(automatic.value || route.query.mode === 'splice')
+const spliceDataset = ref('library')
 const spliceForm = ref(null)
 const spliceIndex = ref(0)
 const spliceRevision = ref(0)
-const multi = ref(splicing.value || route.query.mode === 'multi' || route.query.demo === 'multistep')
+const multi = ref(splicing.value || route.query.mode === 'multi')
 const dataset = ref('library')
 const maxHops = ref(3)
 const minTotalYield = ref('')
@@ -68,6 +67,13 @@ const experimentPlan = ref(null)
 const planContext = ref(null)
 const documentType = ref('scifinder')
 const importFile = ref(null)
+const restoreReview = ref(false)
+const reviewFile = ref(null)
+function setReviewMode(e) {
+  restoreReview.value = e.target.checked
+  reviewFile.value = null
+  clearImport()
+}
 const maxImportSchemes = ref(5)
 const importLoading = ref(false)
 const importConfirmLoading = ref(false)
@@ -147,21 +153,6 @@ function setMode(value, splice = false) {
   editorOpen.value = false
 }
 
-function fillExample() {
-  setDataset('example')
-  importOpen.value = false
-  startingMaterial.value = '苯甲醇'
-  query.value = '肉桂酸'
-  if (maxTemperature.value === '') maxTemperature.value = 80
-  targetInput.value?.scrollIntoView({ block: 'center' })
-}
-
-function analyzeExample() {
-  if (multi.value) fillExample()
-  else useDemoCase()
-  startAnalysis()
-}
-
 function openDirect() {
   setMode(false)
   exactProduct.value = true
@@ -226,16 +217,6 @@ function focusRoute(index) {
   card?.scrollIntoView({ block: 'start' })
 }
 
-function useDemoCase() {
-  dismissSuggestions()
-  exactProduct.value = true
-  startingMaterial.value = '苯甲醛'
-  query.value = '肉桂酸'
-}
-
-if (route.query.demo === 'cinnamic-acid') useDemoCase()
-if (!splicing.value && route.query.demo === 'multistep') fillExample()
-
 function analyzeStructure(smiles) {
   const target = String(smiles || '').trim()
   if (!target || busy.value) return
@@ -272,7 +253,7 @@ async function previewSciFinder() {
   importLoading.value = true
   importPreview.value = null
   try {
-    const data = await previewSciFinderImport(importFile.value, Number(maxImportSchemes.value) || 5, documentType.value)
+    const data = await previewSciFinderImport(importFile.value, Number(maxImportSchemes.value) || 5, documentType.value, restoreReview.value ? reviewFile.value : null)
     importPreview.value = {
       ...data,
       reactions: (data.reactions || []).map(reaction => ({
@@ -294,7 +275,7 @@ async function previewSciFinder() {
   }
 }
 
-async function confirmImport() {
+async function confirmImport(downloadOnly = false) {
   if (!importPreview.value?.reactions?.length || incompleteImportCount.value || importConfirmLoading.value) return
   importConfirmLoading.value = true
   importError.value = ''
@@ -320,6 +301,15 @@ async function confirmImport() {
           time: reaction.time_text.trim() || '',
         },
       })),
+    }
+    if (downloadOnly === true) {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'}))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = preview.file_name.replace(/\.pdf$/i,'') + '.json'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      return
     }
     const imported = await confirmSciFinderImport(payload)
     if (labMode.value && spliceDataset.value === 'library') {
@@ -379,9 +369,14 @@ const limitSummary = computed(() => {
   return multi.value ? text.replace('最低收率', '最低估算总收率') : text
 })
 
-// Only the self-contained example may run on arrival. Real searches stay explicit.
 onMounted(() => {
-  if (!splicing.value && route.query.demo === 'multistep') findPaths(false)
+  if (route.query.import === 'pdf') return toggleImports()
+  if (!multi.value && typeof route.query.target === 'string' && route.query.target.trim()) {
+    query.value = route.query.target.trim()
+    startingMaterial.value = typeof route.query.start === 'string' ? route.query.start.trim() : ''
+    exactProduct.value = true
+    startAnalysis(false)
+  }
 })
 
 async function findPaths(reveal = true) {
@@ -495,25 +490,7 @@ async function createPlan(reaction) {
             <button type="button" :aria-pressed="multi && !splicing" :disabled="busy" @click="setMode(true)">多步合成</button>
             <button type="button" :aria-pressed="splicing" :disabled="busy" @click="setMode(true, true)">跨论文拼接</button>
           </div>
-          <div class="demo-row" v-if="splicing">
-            <template v-if="spliceDataset === 'example'">
-              <span class="sim"><UiIcon name="flask" :size="15" />模拟数据</span>
-              <button :disabled="busy" type="button" @click="resetSplice('library')">切回当前反应库</button>
-            </template>
-            <template v-else>
-              <span><UiIcon name="database" :size="15" />当前反应库</span>
-              <button :disabled="busy" type="button" @click="resetSplice('example')">查看拼接示例</button>
-            </template>
-          </div>
-          <div class="demo-row" v-else-if="multi && dataset === 'example'">
-            <span class="sim"><UiIcon name="flask" :size="15" />模拟数据</span>
-            <button :disabled="busy" type="button" @click="setDataset('library')">切回当前反应库</button>
-          </div>
-          <div class="demo-row" v-else>
-            <span><UiIcon name="database" :size="15" />当前反应库</span>
-            <button v-if="multi" :disabled="busy" type="button" @click="fillExample">填入多步模拟案例</button>
-            <button v-else :disabled="busy" type="button" @click="useDemoCase">填入案例</button>
-          </div>
+          <div class="source-row"><span><UiIcon name="database" :size="15" />当前反应库</span></div>
         </div>
         <div class="splice-mode" v-if="splicing" role="group" aria-label="拼接方式">
           <button type="button" :aria-pressed="!automatic" :disabled="busy" @click="chooseSpliceMode(false)">手动选论文</button>
@@ -521,10 +498,10 @@ async function createPlan(reaction) {
         </div>
         <LabSplice v-if="labMode" :key="'lab-' + spliceRevision" v-model="spliceForm" :dataset="spliceDataset"
           :initial-start="startingMaterial" :initial-target="query" :busy="busy" @import="openPaperImport"
-          @ready="startAnalysis(false)" @submit="startAnalysis()" />
+          @submit="startAnalysis()" />
         <SplicePicker v-else-if="splicing" :key="spliceRevision" v-model="spliceForm" :dataset="spliceDataset"
           :retained="pathOutdated ? [] : paths?.routes[spliceIndex]?.segments || []"
-          :busy="busy" @ready="startAnalysis(false)" @submit="startAnalysis" @demo="resetSplice('example')"
+          :busy="busy" @submit="startAnalysis"
           @import="openPaperImport" />
         <div v-else class="ip-search" :class="{ chained: multi }">
           <label class="field">
@@ -585,19 +562,21 @@ async function createPlan(reaction) {
           <div class="import-heading">
             <div>
               <h3>从 PDF 导入反应</h3>
-              <p>PDF 文本会发送给服务器配置的 LLM 服务提取；文件本身不会保存在服务器。提取后先校对，再写入共享反应数据库。</p>
+              <p>{{ restoreReview ? '校验原始 PDF 的文件指纹和页数，再读取配套校对稿。' : '模型将读取 PDF 文本。核对提取结果后，可将记录写入共享反应库。' }}</p>
+              <label class="restore"><input type="checkbox" :checked="restoreReview" :disabled="importLoading || importConfirmLoading" @change="setReviewMode" /> 使用已有校对稿</label>
             </div>
             <button type="button" aria-label="收起导入区" class="close-tool" @click="importOpen = false"><UiIcon name="close" /></button>
           </div>
           <div class="import-controls">
             <label class="field"><span>文档类型</span><select v-model="documentType" :disabled="importLoading || importConfirmLoading" @change="clearImport"><option value="scifinder">SciFinder 导出</option><option value="paper">期刊论文</option></select></label>
             <label class="field import-file"><span>PDF 文件（最大 20 MB）</span><input type="file" :disabled="importLoading || importConfirmLoading" accept="application/pdf,.pdf" @change="selectSciFinderFile" /></label>
-            <label v-if="documentType === 'scifinder'" class="field scheme-limit"><span>提取 Scheme 数</span><input v-model.number="maxImportSchemes" type="number" min="1" max="20" /></label>
-            <button class="import-button" type="button" :disabled="importLoading || importConfirmLoading || !importFile" @click="previewSciFinder">
-              {{ importLoading ? '正在提取…' : '提取并预览' }}
+            <label class="field import-file" v-if="restoreReview"><span>校对稿（JSON）</span><input type="file" accept=".json,application/json" :disabled="importLoading || importConfirmLoading" @change="reviewFile = $event.target.files?.[0] || null; clearImport()" /></label>
+            <label v-else-if="documentType === 'scifinder'" class="field scheme-limit"><span>提取 Scheme 数</span><input v-model.number="maxImportSchemes" type="number" min="1" max="20" /></label>
+            <button class="import-button" type="button" :disabled="importLoading || importConfirmLoading || !importFile || (restoreReview && !reviewFile)" @click="previewSciFinder">
+              {{ importLoading ? '正在读取…' : restoreReview ? '读取并预览' : '提取并预览' }}
             </button>
           </div>
-          <p v-if="importPreview" class="import-summary">{{ importPreview.file_name }} · {{ importPreview.reactions.length }} 条反应<template v-if="importPreview.document_type !== 'paper'"> · 已处理 {{ importPreview.selected_scheme_count }}/{{ importPreview.total_scheme_count }} 个 Scheme</template> · {{ importPreview.page_count }} 页 · 模型 {{ importPreview.model }}<template v-if="importPreview.failed_schemes"> · {{ importPreview.failed_schemes }} 个 Scheme 提取失败</template></p>
+          <p v-if="importPreview" class="import-summary">{{ importPreview.file_name }} · {{ importPreview.reactions.length }} 条反应<template v-if="importPreview.restored"> · 文件校验通过</template><template v-else-if="importPreview.document_type !== 'paper'"> · 已处理 {{ importPreview.selected_scheme_count }}/{{ importPreview.total_scheme_count }} 个 Scheme</template> · {{ importPreview.page_count }} 页 · {{ importPreview.model }}<template v-if="importPreview.failed_schemes"> · {{ importPreview.failed_schemes }} 个 Scheme 提取失败</template></p>
           <p v-for="warning in importPreview?.warnings || []" :key="warning" class="import-notice">{{ warning }}</p>
           <p v-if="importPreview?.review_notice" class="import-notice">{{ importPreview.review_notice }}</p>
           <p v-if="importPreview?.reactions_truncated" class="import-notice">预览反应数已达到 500 条上限；本次只包含前 500 条。</p>
@@ -630,9 +609,10 @@ async function createPlan(reaction) {
               <label class="field"><span>文献来源</span><textarea v-model="reaction.source_text" rows="2" placeholder="期刊、年份、DOI 或专利" /></label>
             </fieldset>
           </div>
-          <button v-if="importPreview?.reactions?.length" class="confirm-import-button" type="button" :disabled="importConfirmLoading || incompleteImportCount > 0" @click="confirmImport">
+          <button v-if="importPreview?.reactions?.length" class="confirm-import-button" type="button" :disabled="importConfirmLoading || incompleteImportCount > 0" @click="confirmImport(false)">
             {{ importConfirmLoading ? '正在写入数据库…' : '确认校对并导入数据库' }}
           </button>
+          <button v-if="importPreview?.reactions?.length" type="button" class="action" style="margin-left:12px" :disabled="importConfirmLoading || incompleteImportCount > 0" @click="confirmImport(true)">保存校对稿</button>
           <p v-if="importError" class="import-error">{{ importError }}</p>
           <div v-if="importMessage" ref="importResult" class="import-result">
             <p role="status" class="import-success">{{ importMessage }}</p>
@@ -653,20 +633,15 @@ async function createPlan(reaction) {
           <h2>{{ multi ? '从中间产物找到连续路线' : '从一条反应开始' }}</h2>
           <p v-if="multi">按完整物质名串联 2 至 5 段反应。只填目标产物，可反查可能的起点。</p>
           <p v-else>{{ exactProduct ? '输入目标产物，按完整名称、结构或登记号查找反应。也可以先导入 PDF，校对后再比较路线。' : '按关键词查找相关反应，包括原料和衍生物。' }}</p>
-          <button class="action" :disabled="busy" @click="analyzeExample">
-            <UiIcon :name="multi ? 'route' : 'flask'" />{{ multi ? '查看模拟路线' : '分析演示反应' }}
-          </button>
+          <button class="action" :disabled="busy" @click="toggleImports"><UiIcon name="import" />导入文献</button>
         </div>
-        <div class="sample-map">
-          <ReactionMap :compounds="multi ? ['苯甲醇','苯甲醛','肉桂酸'] : ['苯甲醛','肉桂酸']" />
-          <small>{{ multi ? '多步模拟案例' : '演示反应' }}</small>
-        </div>
+        <div class="source-flow"><strong>文献记录</strong><UiIcon name="arrow"/><strong>条件筛选</strong><UiIcon name="arrow"/><strong>路线比较</strong></div>
       </section>
       <div v-show="multi" ref="pathPanel" class="path-results">
         <p v-if="pathLoading" role="status" class="analysis-summary">正在连接中间产物并核对各段条件…</p>
         <p v-else-if="pathError" role="alert" class="error-toast">{{ pathError }}</p>
         <MultiStepResults v-else-if="paths" :result="paths" :outdated="pathOutdated"
-          @select="spliceIndex = $event" @direct="openDirect" @example="fillExample" @library="setDataset('library')" />
+          @select="spliceIndex = $event" @direct="openDirect" />
       </div>
       <div v-show="!multi">
       <p v-if="loading" role="status" class="analysis-summary">正在检索反应、核对实验室条件并整理分析结果…</p>
@@ -757,26 +732,28 @@ async function createPlan(reaction) {
 </template>
 
 <style scoped>
+.source-flow { display:flex; align-items:center; color:#3a578c; gap:8px; font-size:14px; flex-wrap:wrap }
+.source-flow strong { background:#edf3fe; padding:10px;border-radius:9px }
 .resource-fields summary { cursor:pointer; font-size:13px; color:var(--primary) }
 .resource-fields p { font-size:12px; color:var(--text-light); margin:6px 0 }
 .splice-mode { display:inline-flex; background:#f0f3fa; border-radius:9px; padding:4px; gap:4px; margin-bottom:17px; max-width:100% }
 .splice-mode button { color:var(--text-light); font-size:13px; font-weight:600; padding:7px 13px; border-radius:6px; cursor:pointer; background:none; border:0 }
 .splice-mode button[aria-pressed=true] { background:white; box-shadow:0 1px 4px #1939721a; color:var(--primary) }
 @media (max-width:440px) { .splice-mode button { padding:6px; font-size:12px } }
-.planner-title,.planner-head,.tools,.planner-mode,.demo-row,.demo-row span,.options summary,.matching { display:flex; align-items:center; gap:9px }
+.planner-title,.planner-head,.tools,.planner-mode,.source-row,.source-row span,.options summary,.matching { display:flex; align-items:center; gap:9px }
 .planner-title,.planner-head { justify-content:space-between; flex-wrap:wrap }
 .planner-title h1 { margin-right:8px }
 .planner-head { border-bottom:1px solid var(--border); margin-bottom:18px }
 .input-panel,.scifinder-import,.starter { background:white; border:1px solid var(--border); border-radius:14px; padding:0 24px 17px; box-shadow:var(--shadow); margin-bottom:24px }
 .planner-mode { gap:25px }
-.planner-mode button,.demo-row button,.clear-limits,.close-tool { border:none; background:none; color:var(--primary); cursor:pointer; font-size:13px; font-weight:550 }
+.planner-mode button,.source-row button,.clear-limits,.close-tool { border:none; background:none; color:var(--primary); cursor:pointer; font-size:13px; font-weight:550 }
 .planner-mode button { color:var(--text-light); padding:16px 3px 14px; border-bottom:3px solid transparent; margin-bottom:-1px; font-size:15px }
 .planner-mode button[aria-pressed=true] { color:var(--primary); border-color:currentColor; font-weight:650 }
-.demo-row { gap:14px }
-.demo-row span { gap:6px; color:var(--text-light); font-size:13px }
-.demo-row .sim { color:#704aa8 }
-.demo-row button { border-left:1px solid var(--border); padding-left:14px }
-.demo-row button:hover,.clear-limits:hover { text-decoration:underline }
+.source-row { gap:14px }
+.source-row span { gap:6px; color:var(--text-light); font-size:13px }
+.source-row .sim { color:#704aa8 }
+.source-row button { border-left:1px solid var(--border); padding-left:14px }
+.source-row button:hover,.clear-limits:hover { text-decoration:underline }
 .ip-search { display:grid; grid-template-columns:minmax(0,1fr) 21px minmax(0,1fr) minmax(145px,auto); gap:15px; align-items:end }
 .ip-search.chained { grid-template-columns:minmax(0,1fr) 21px minmax(0,1fr) minmax(105px,12%) auto }
 .direction { margin-bottom:11px; color:#7789a5 }
@@ -811,7 +788,8 @@ async function createPlan(reaction) {
 .close-tool { padding:4px; color:var(--text-light) }
 .import-heading h3 { margin: 0 0 4px; color: var(--text); font-size: 14px; }
 .import-heading p, .import-summary { margin: 0 0 12px; color: var(--text-light); font-size: 12px; }
-.import-controls { display: grid; grid-template-columns: minmax(120px,.65fr) minmax(175px,1.4fr) minmax(100px,.6fr) auto; gap: 12px; align-items: end; }
+.restore {display:flex;align-items:center;gap:6px;color:var(--primary);font-size:14px;margin:10px 0;cursor:pointer}
+.import-controls { display: grid; grid-template-columns: minmax(120px,.65fr) minmax(175px,1.4fr) minmax(140px,1.2fr) auto; gap: 12px; align-items: end; }
 .import-file input { padding: 8px 0; border: 0; font-size: 12px; }
 .scheme-limit input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
 .import-button, .confirm-import-button { padding: 10px 16px; background: var(--primary); color: #fff; border: 0; border-radius: var(--radius); font-weight: 600; cursor: pointer; }
@@ -899,8 +877,8 @@ async function createPlan(reaction) {
   .chained .search-btn { grid-column:2/-1 }
   .planner-mode { gap:10px }
   .planner-mode button { padding:13px 3px }
-  .demo-row { gap:9px }
-  .demo-row button { padding-left:9px }
+  .source-row { gap:9px }
+  .source-row button { padding-left:9px }
   .constraint-grid,.import-edit-grid,.import-edit-meta { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .starter { grid-template-columns:1fr; gap:18px; padding:19px }
   .starter-text p { font-size:13px }
@@ -915,8 +893,8 @@ async function createPlan(reaction) {
 @media(max-width:560px){
   .planner-head { gap:12px; padding-bottom:11px; margin-bottom:13px }
   .planner-mode { width:100%; border-bottom:1px solid var(--border); gap:21px }
-  .demo-row { width:100%; justify-content:space-between }
-  .demo-row button { border-left:0; padding:4px 0 }
+  .source-row { width:100%; justify-content:space-between }
+  .source-row button { border-left:0; padding:4px 0 }
   .planner-title { gap:11px }
   .tools .action { padding:7px 10px; min-height:35px }
   .import-controls,.import-edit-grid,.ip-search:not(.chained) { grid-template-columns:1fr }

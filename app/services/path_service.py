@@ -8,29 +8,11 @@ from sqlmodel import select
 
 from app.chemistry.models import Reaction, ReactionEquation, ReactionCondition, Scheme, Literature
 from app.chemistry.paths import compound, rank_paths, trace
-from app.chemistry.splice import auto_combine, catalogue, combine, examples, group_sources, lab_examples
+from app.chemistry.splice import auto_combine, catalogue, combine, group_sources
 from app.chemistry.reaction_parser import split_name_list
 from app.services.chemistry_service import _equation_sides, _source_details
 
 MAX_RECORDS = 10_000
-
-
-def _example():
-    # Deliberately not inserted into either database. All values are teaching fixtures.
-    rows = [
-        ("苯甲醇", "苯甲醛", "80%", "50 °C"),
-        ("苯甲醛", "肉桂酸", "72%", "65 °C"),
-        ("苯甲醛", "肉桂酸", "90%", "110 °C"),
-        ("苯甲醛", "肉桂酸", "70–78%", None),
-    ]
-    return {
-        i: {
-            "id": i, "reactants": [a], "products": [b], "yield_": y, "steps": 1,
-            "conditions_summary": [{"step": "1", "temperature": t}],
-            "simulated": True, "literature_title": f"模拟卡 {i}（非论文，数值仅供界面演示）",
-        }
-        for i, (a, b, y, t) in enumerate(rows, 1)
-    }
 
 
 def _names(raw, key, *fallback):
@@ -124,7 +106,7 @@ def _attach_evidence(session, records, ids, *, documents=False):
 
 
 def plan_paths(session, *, target, start, max_hops, dataset, filters, top_n):
-    records, capped = (_example(), False) if dataset == "example" else _load_records(session)
+    records, capped = _load_records(session)
     paths, direct, frontier, limited = trace(records, target, start, max_hops)
     if dataset == "library":
         _attach_evidence(session, records, sorted({rid for _, ids in paths for rid in ids}))
@@ -138,9 +120,6 @@ def plan_paths(session, *, target, start, max_hops, dataset, filters, top_n):
 
 
 def _splice_data(session, dataset, *, automatic=False):
-    if dataset == "example":
-        records = lab_examples() if automatic else examples()
-        return records, group_sources(records, example=True), False
     records, capped = _load_records(session)
     _attach_evidence(session, records, sorted(records), documents=True)
     return records, group_sources(records), capped

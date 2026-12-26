@@ -562,7 +562,8 @@ def search_reactions(query: str, search_type: str = "all") -> dict:
         if search_type in ("all", "literature"):
             lit_matches = session.exec(
                 select(Reaction, Literature).join(Literature, Reaction.id == Literature.reaction_id)
-                .where(or_(Literature.title.contains(query, autoescape=True), Literature.authors.contains(query, autoescape=True)))
+                .where(or_(Literature.title.contains(query, autoescape=True), Literature.authors.contains(query, autoescape=True),
+                           Literature.doi.contains(query, autoescape=True), Literature.journal.contains(query, autoescape=True)))
             ).all()
             for r, lit in lit_matches:
                 if r.id not in seen_ids:
@@ -615,6 +616,15 @@ def search_reactions(query: str, search_type: str = "all") -> dict:
                         "scheme_number": scheme.scheme_number if scheme else None,
                         "match_field": "text",
                     }, r.id))
+
+        # Match by compound, registry number or paper: attach the same citation fields.
+        by_id = {item["id"]: item for item in results}
+        ids = list(by_id)
+        for offset in range(0, len(ids), 500):
+            stmt = select(Literature).where(Literature.reaction_id.in_(ids[offset:offset + 500]))
+            for ref in session.exec(stmt):
+                by_id[ref.reaction_id].update(literature_title=ref.title, authors=ref.authors,
+                                              journal=ref.journal, doi=ref.doi, year=ref.year)
 
     return {"total": len(results), "items": results}
 

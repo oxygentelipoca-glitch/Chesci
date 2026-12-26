@@ -205,6 +205,22 @@ function bondSegments(bond) {
   const length = Math.hypot(dx, dy) || 1
   const nx = -dy / length
   const ny = dx / length
+  // Keep the perimeter unbroken for cyclic double bonds. Inset the inner line
+  // only when both adjacent bonds are on the same side of the double bond.
+  if (bond.order === 2 && atomDegree(from.id) === 2 && atomDegree(to.id) === 2 && length > 19) {
+    function side(atom) {
+      const b = bonds.value.find(b => b !== bond && [b.from, b.to].includes(atom.id))
+      const neighbor = b && atoms.value.find(a => a.id === (b.from === atom.id ? b.to : b.from))
+      return neighbor ? Math.sign(nx * (neighbor.x - atom.x) + ny * (neighbor.y - atom.y)) : 0
+    }
+    const sign = side(from)
+    if (sign && sign === side(to)) {
+      const k = sign * 6
+      return [{ x1:from.x, y1:from.y, x2:to.x, y2:to.y },
+        { x1:from.x + nx*k + 6*dx/length, y1:from.y + ny*k + 6*dy/length,
+          x2:to.x + nx*k - 6*dx/length, y2:to.y + ny*k - 6*dy/length }]
+    }
+  }
   const offsets = bond.order === 3 ? [-4, 0, 4] : bond.order === 2 ? [-3, 3] : [0]
   return offsets.map(offset => ({
     x1: from.x + nx * offset, y1: from.y + ny * offset,
@@ -230,8 +246,14 @@ function downloadSvg() {
   if (!canvas.value) return
   const copy = canvas.value.cloneNode(true)
   copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  copy.querySelectorAll('defs, rect, .atom-selection, .bond-origin, .atom-hit:not(.caption-bg)').forEach(n => n.remove())
+  copy.querySelectorAll('.selected').forEach(n => n.classList.remove('selected'))
+  const xs = atoms.value.map(a => a.x)
+  const ys = atoms.value.map(a => a.y)
+  const bounds = [Math.min(...xs)-25, Math.min(...ys)-25, Math.max(...xs)-Math.min(...xs)+50, Math.max(...ys)-Math.min(...ys)+50]
+  copy.setAttribute('viewBox', bounds.join(' '))
   const style = document.createElementNS('http://www.w3.org/2000/svg', 'style')
-  style.textContent = '.bond-line{stroke:#243746;stroke-width:2;stroke-linecap:round}.atom-hit{fill:#fff;stroke:#fff;stroke-width:12}.atom-label{fill:#163a5f;font:600 17px sans-serif}.atom-label.selected{fill:#b45309}.canvas-bg{fill:#fff}.grid-dot{fill:#d9e2ea}'
+  style.textContent = '.bond-line{stroke:#243746;stroke-width:2;stroke-linecap:round}.caption-bg{fill:#fff}.atom-label{fill:#163a5f;font:600 17px sans-serif}.atom-label.selected{fill:#b45309}.canvas-bg{fill:#fff}.grid-dot{fill:#d9e2ea}'
   copy.insertBefore(style, copy.firstChild)
   const blob = new Blob([new XMLSerializer().serializeToString(copy)], { type: 'image/svg+xml' })
   const url = URL.createObjectURL(blob)
@@ -304,8 +326,8 @@ function downloadSvg() {
         @pointerdown.stop="startDrag($event, atom.id)"
         @click.stop="handleAtomClick(atom.id)"
       >
-        <circle class="atom-hit" :cx="atom.x" :cy="atom.y" r="12" />
-        <text v-if="atom.element !== 'C' || atomDegree(atom.id) === 0 || selectedAtomId === atom.id" :x="atom.x" :y="atom.y + 6" :class="['atom-label', { selected: selectedAtomId === atom.id }]" text-anchor="middle">{{ atom.element }}</text>
+        <circle class="atom-hit" :class="{ 'caption-bg': atom.element !== 'C' || atomDegree(atom.id) === 0 }" :cx="atom.x" :cy="atom.y" r="12" />
+        <text v-if="atom.element !== 'C' || atomDegree(atom.id) === 0" :x="atom.x" :y="atom.y + 6" :class="['atom-label', { selected: selectedAtomId === atom.id }]" text-anchor="middle">{{ atom.element }}</text>
         <circle v-if="selectedAtomId === atom.id" class="atom-selection" :cx="atom.x" :cy="atom.y" r="15" />
         <circle v-if="pendingBondAtomId === atom.id" class="bond-origin" :cx="atom.x" :cy="atom.y" r="19" />
       </g>
@@ -344,7 +366,8 @@ function downloadSvg() {
 .bond-line { stroke: #243746; stroke-width: 2; stroke-linecap: round; }
 .atom-node { cursor: grab; }
 .atom-node:active { cursor: grabbing; }
-.atom-hit { fill: #fff; stroke: #fff; stroke-width: 12; }
+.atom-hit { fill: transparent; pointer-events: all; }
+.atom-hit.caption-bg { fill:#fff }
 .atom-label { fill: var(--primary); font: 600 17px var(--sans); pointer-events: none; }
 .atom-label.selected { fill: #b45309; }
 .atom-selection { fill: none; stroke: #d97706; stroke-width: 1.5; stroke-dasharray: 3 3; pointer-events: none; }

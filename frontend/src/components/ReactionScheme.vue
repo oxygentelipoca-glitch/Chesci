@@ -3,7 +3,7 @@ import ReactionMap from './ReactionMap.vue'
 </script>
 
 <template>
-  <figure class="scheme" aria-label="演示反应">
+  <figure class="scheme" aria-label="化学反应结构式">
     <ReactionMap :compounds="['苯甲醛', '肉桂酸']" />
   </figure>
 </template>

@@ -1,5 +1,5 @@
 /**
- * ChemRoute 化学合成 API 封装
+ * ChemFinder 化学合成 API 封装
  */
 import axios from "axios"
 
@@ -89,10 +89,11 @@ export async function getReactionLiterature(id) {
 }
 
 /** Extract a SciFinder PDF into editable preview data. */
-export async function previewSciFinderImport(file, maxSchemes = 5, documentType = "scifinder") {
+export async function previewSciFinderImport(file, maxSchemes = 5, documentType = "scifinder", review = null) {
   const form = new FormData()
   form.append("file", file)
   form.append("document_type", documentType)
+  if (review) form.append("review", review)
   form.append("max_schemes", String(maxSchemes))
   const res = await axios.post(`${API_BASE}/api/chemistry/import/scifinder/preview`, form, {
     headers: authHeaders(),

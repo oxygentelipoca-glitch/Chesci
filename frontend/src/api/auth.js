@@ -58,13 +58,10 @@ export async function login(username, password) {
   return d
 }
 
-/** POST /auth/register — 注册并保存 token。 */
+/** 注册后由用户显式登录。 */
 export async function register(username, password) {
   const res = await axios.post(`${API_BASE}/auth/register`, { username, password })
-  const d = res.data.data
-  setToken(d.token)
-  setStoredUser({ username: d.user, user_id: d.user_id })
-  return d
+  return res.data.data
 }
 
 /** GET /auth/me — 获取当前用户信息（校验 token 有效性）。 */

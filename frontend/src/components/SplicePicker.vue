@@ -8,7 +8,7 @@ const props = defineProps({
   retained: { type: Array, default: () => [] },
 })
 const adopted = computed(() => new Map(props.retained.map((r, i) => [r.id, i + 1])))
-const emit = defineEmits(['submit', 'import', 'demo', 'ready'])
+const emit = defineEmits(['submit', 'import'])
 const form = defineModel()
 const sources = shallowRef([])
 const pending = ref(true)
@@ -86,7 +86,7 @@ async function load() {
       choose(first.id, 0)
       choose((other || sources.value[1]).id, 1)
       await nextTick()
-      if (!cancelled && props.dataset === 'example') emit('ready')
+
     }
   } catch (e) {
     failure.value = e.response?.data?.message || '论文来源加载失败，请重试。'
@@ -106,7 +106,7 @@ onMounted(load)
         <h2>用两篇论文拼出一条候选路线</h2>
         <p>当前有 {{ sources.length }} 个可用来源。导入并校对两篇论文，系统会找出前篇产物与后篇原料中同名的物质。</p>
         <div class="controls"><button class="action primary" @click="emit('import')">导入论文 PDF</button>
-          <button class="action" @click="emit('demo')">试用拼接示例</button></div>
+          </div>
       </div>
       <div class="sketch"><span>论文 A · 前段</span><UiIcon name="arrow" /><b>共同中间体</b><UiIcon name="arrow" /><span>论文 B · 后段</span></div>
     </div>
@@ -147,7 +147,7 @@ onMounted(load)
       <p v-if="!shared.length" class="hint" role="status">没有找到 A 产物与 B 原料之间的同名物质。可交换前后来源，或检查原文的命名和局部编号。</p>
       <p v-else-if="!request" class="hint" role="status">请重新选择起点和目标，衔接点必须在两者之间。</p>
       <p v-else class="guide">保留 A 到衔接点为止的反应，再接上 B 从衔接点出发的反应。仅匹配完整名称，不将论文内编号视为同一物质。</p>
-      <p v-if="dataset !== 'example' && (!left.doi || !right.doi)" class="hint">有来源缺少 DOI，按导入文件区分。请确认两份记录不是同一篇论文。</p>
+      <p v-if="(!left.doi || !right.doi)" class="hint">有来源缺少 DOI，按导入文件区分。请确认两份记录不是同一篇论文。</p>
     </template>
     <p v-if="truncated" class="hint">已达到读取上限，列表可能不完整。</p>
   </div>
