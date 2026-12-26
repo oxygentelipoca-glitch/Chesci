@@ -12,9 +12,13 @@ ChemFinder 面向高校化学实验课和课题组。输入起始原料、目标
 | 陈俊宏 | PDF 提取、检索增强与论文证据核对 |
 | 张意博 | 前端路线比较、图谱交互与演示验证 |
 
-[技术报告 PDF](docs/competition/技术报告.pdf) · [技术报告可编辑稿](docs/competition/技术报告.md)
+## 国赛材料
 
-以上技术报告对应早期比赛版本。跨论文拼接、实验室档案等后续功能以本页说明和当前代码为准。
+[技术报告（PDF，10 页）](docs/competition/nationals/ChemFinder-国赛技术报告.pdf) · [演示台本（PDF）](docs/competition/nationals/ChemFinder-演示台本.pdf) · [分镜与操作说明](docs/competition/nationals/分镜与操作台本.md) · [中文字幕（SRT）](docs/competition/nationals/中文字幕.srt)
+
+演示对应 [代码版本 27a9a60](https://github.com/oxygentelipoca-glitch/Chesci/tree/27a9a601568c36715dcf1ed3b5a97249ad09d8f7)。前半段核对公开论文与教学记录；04:33 起切换到独立模拟数据，演示跨论文拼接。模拟结果不代表真实实验验证。
+
+早期比赛资料：[技术报告 PDF](docs/competition/技术报告.pdf) · [可编辑稿](docs/competition/技术报告.md)
 
 ## 快速体验：为什么只保留一条路线？
 
@@ -192,4 +196,5 @@ Chesci/
 - [x] 路线卡与并排比较显示每项实验室约束的满足、冲突或证据不足；卡片可展开综合评分权重和计分依据，导出草案保留原始记录与来源位置。
 - [x] 用公开原文核对一条苯甲醛到肉桂酸的路线，关联实验条件和收率表的具体页码。
 - [x] 通过在线模型从期刊论文 PDF 生成预览，确认入库后按起始原料、产物和温度检索，并验证同一文件重复确认。
-- [ ] 录制普通话演示视频并提交正式材料。
+- [x] 核对跨论文拼接案例的温度筛选结果、档案版本和导出内容。
+- [x] 录制 5 分 28 秒演示，整理技术报告、分镜台本及中文字幕。
